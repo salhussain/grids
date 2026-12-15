@@ -16,6 +16,9 @@ export interface FilterCategory {
 }
 export type FilterValue = Record<string, string[]>;
 
+/** A list this short is read at a glance: no search box above it. */
+const SEARCH_FROM = 8;
+
 /** One category's options: a search box and a tick-list, several can be picked. */
 function Flyout({
   cat,
@@ -32,19 +35,21 @@ function Flyout({
     <div
       role="menu"
       aria-label={cat.label}
-      className="absolute start-full top-0 z-50 ms-1 w-64 overflow-hidden rounded-xl border border-zinc-200 bg-snow shadow-xl"
+      className="absolute start-full -top-1 z-50 ms-1 w-44 overflow-hidden border border-zinc-200 bg-snow shadow-xl"
     >
-      <div className="border-b border-zinc-100 px-3 py-2">
-        <input
-          autoFocus
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="Filter…"
-          aria-label={`Filter ${cat.label}`}
-          className="w-full bg-transparent text-sm outline-none placeholder:text-zinc-400"
-        />
-      </div>
-      <ul className="max-h-72 overflow-y-auto p-1">
+      {cat.options.length >= SEARCH_FROM && (
+        <div className="border-b border-zinc-100 px-2.5 py-1.5">
+          <input
+            autoFocus
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="Filter…"
+            aria-label={`Filter ${cat.label}`}
+            className="w-full bg-transparent text-[13px] outline-none placeholder:text-zinc-400"
+          />
+        </div>
+      )}
+      <ul className="max-h-64 overflow-y-auto p-1">
         {shown.map((o) => {
           const on = picked.includes(o.value);
           return (
@@ -54,24 +59,24 @@ function Flyout({
                 role="menuitemcheckbox"
                 aria-checked={on}
                 onClick={() => onToggle(o.value)}
-                className="flex w-full items-center gap-3 rounded-lg px-2 py-1.5 text-start text-sm hover:bg-zinc-100"
+                className="flex w-full items-center gap-2 px-2 py-1 text-start text-[13px] hover:bg-zinc-100"
               >
                 <span
                   className={cx(
-                    'flex size-4 shrink-0 items-center justify-center rounded border',
+                    'flex size-3.5 shrink-0 items-center justify-center border',
                     on ? 'border-accent-600 bg-accent-600 text-white' : 'border-zinc-300',
                   )}
                 >
-                  {on && <Check className="size-3" strokeWidth={3} />}
+                  {on && <Check className="size-2.5" strokeWidth={3.5} />}
                 </span>
-                {o.icon && <o.icon className="size-4 shrink-0" />}
+                {o.icon && <o.icon className="size-3.5 shrink-0" />}
                 <span className="truncate">{o.label}</span>
               </button>
             </li>
           );
         })}
         {!shown.length && (
-          <li className="px-2 py-4 text-center text-sm text-zinc-400">Nothing matches.</li>
+          <li className="px-2 py-3 text-center text-[13px] text-zinc-400">Nothing matches.</li>
         )}
       </ul>
     </div>
@@ -140,18 +145,20 @@ export function FilterMenu({
           <div
             role="menu"
             aria-label="Add filter"
-            className="absolute start-0 top-full z-40 mt-1 w-60 rounded-xl border border-zinc-200 bg-snow shadow-xl"
+            className="absolute start-0 top-full z-40 mt-1 w-44 border border-zinc-200 bg-snow shadow-xl"
           >
-            <div className="border-b border-zinc-100 px-3 py-2">
-              <input
-                autoFocus
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-                placeholder="Add filter…"
-                aria-label="Add filter"
-                className="w-full bg-transparent text-sm outline-none placeholder:text-zinc-400"
-              />
-            </div>
+            {categories.length >= SEARCH_FROM && (
+              <div className="border-b border-zinc-100 px-2.5 py-1.5">
+                <input
+                  autoFocus
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  placeholder="Add filter…"
+                  aria-label="Add filter"
+                  className="w-full bg-transparent text-[13px] outline-none placeholder:text-zinc-400"
+                />
+              </div>
+            )}
             <ul className="p-1">
               {shown.map((c) => (
                 <li key={c.id} className="relative" onMouseEnter={() => setCat(c.id)}>
@@ -161,11 +168,11 @@ export function FilterMenu({
                     aria-haspopup="menu"
                     onClick={() => setCat(c.id)}
                     className={cx(
-                      'flex w-full items-center gap-3 rounded-lg px-2 py-1.5 text-start text-sm hover:bg-zinc-100',
+                      'flex w-full items-center gap-2 px-2 py-1 text-start text-[13px] hover:bg-zinc-100',
                       cat === c.id && 'bg-zinc-100',
                     )}
                   >
-                    <c.icon className="size-4 shrink-0 text-zinc-600" />
+                    <c.icon className="size-3.5 shrink-0 text-zinc-600" />
                     <span className="flex-1">{c.label}</span>
                     {(value[c.id] ?? []).length > 0 && (
                       <span className="num text-xs text-accent-700">
@@ -185,7 +192,7 @@ export function FilterMenu({
                 </li>
               ))}
               {!shown.length && (
-                <li className="px-2 py-4 text-center text-sm text-zinc-400">
+                <li className="px-2 py-3 text-center text-[13px] text-zinc-400">
                   Nothing to filter by.
                 </li>
               )}

@@ -159,7 +159,7 @@ const bi: Catalog = {
       settings: 'Seting',
       help: 'Help',
       home: 'Hom',
-      myWork: 'My work',
+      myWork: 'My tasks',
       people: 'Ol man',
       structure: 'Strakja',
       entityTypes: 'Entity types',

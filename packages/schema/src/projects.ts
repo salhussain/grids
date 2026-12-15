@@ -17,7 +17,7 @@ export const roleAtLeast = (have: ProjectRole | null | undefined, need: ProjectR
 export const ProjectVisibility = z.enum(['private', 'organisation', 'public']);
 export type ProjectVisibility = z.infer<typeof ProjectVisibility>;
 
-export const TEMPLATE_KEYS = ['blank', 'flight-tracker', 'hr-workforce', 'health-surveillance', 'helpdesk', 'fleet'] as const;
+export const TEMPLATE_KEYS = ['blank', 'flight-tracker', 'hr-workforce', 'health-surveillance', 'fleet'] as const;
 export const ProjectTemplate = z.enum(TEMPLATE_KEYS);
 export type ProjectTemplate = z.infer<typeof ProjectTemplate>;
 
@@ -210,7 +210,38 @@ export type PermissionGroupDto = z.infer<typeof PermissionGroupDto>;
 
 export const ATTRIBUTE_TYPES = ['text', 'number', 'integer', 'boolean', 'date', 'select', 'email', 'url', 'phone'] as const;
 /** What is wrong with a value for an attribute of this type, or null when it is fine (empty is always fine). */
-export function attributeProblem(def: { type: (typeof ATTRIBUTE_TYPES)[number]; options?: string[] }, v: unknown): string | null {
+export function attributeProblem(def: AttributeRules, v: unknown): string | null {
+  return formatProblem(def, v) ?? rangeProblem(def, v);
+}
+
+interface AttributeRules {
+  type: (typeof ATTRIBUTE_TYPES)[number];
+  options?: string[];
+  min?: number;
+  max?: number;
+  minDate?: string;
+  maxDate?: string;
+}
+
+/** The limits an admin set: a number's size, a text's length, a date's span. */
+function rangeProblem(def: AttributeRules, v: unknown): string | null {
+  if (v === undefined || v === null || v === '') return null;
+  const s = String(v).trim();
+  if (def.type === 'number' || def.type === 'integer') {
+    const n = typeof v === 'number' ? v : Number(s.replace(/,/g, ''));
+    if (def.min !== undefined && n < def.min) return `Enter ${def.min} or more`;
+    if (def.max !== undefined && n > def.max) return `Enter ${def.max} or less`;
+  } else if (def.type === 'text') {
+    if (def.min !== undefined && s.length < def.min) return `Enter at least ${def.min} characters`;
+    if (def.max !== undefined && s.length > def.max) return `Enter at most ${def.max} characters`;
+  } else if (def.type === 'date') {
+    if (def.minDate && s < def.minDate) return `Choose ${def.minDate} or later`;
+    if (def.maxDate && s > def.maxDate) return `Choose ${def.maxDate} or earlier`;
+  }
+  return null;
+}
+
+function formatProblem(def: AttributeRules, v: unknown): string | null {
   if (v === undefined || v === null || v === '') return null;
   const s = String(v).trim();
   switch (def.type) {
@@ -254,8 +285,18 @@ const AttributeBase = z.object({
   required: z.boolean().optional(),
   /** Shown in lists and map popups. */
   summary: z.boolean().optional(),
-  /** Confidential: shown as •••• wherever it is displayed. */
+  /** Confidential: only project admins and holders of `access` are sent the value. */
   sensitive: z.boolean().optional(),
+  /** Permission groups that may see a confidential value. None = project admins only. */
+  access: z.array(z.uuid()).max(50).optional(),
+  /** Set for the person asking: this value is withheld from them. */
+  hidden: z.boolean().optional(),
+  /** Limits: a number's smallest and largest value, or a text's fewest and most characters. */
+  min: z.number().optional(),
+  max: z.number().optional(),
+  /** Earliest and latest a date may be. */
+  minDate: z.iso.date().optional(),
+  maxDate: z.iso.date().optional(),
 });
 /** As stored and returned: older definitions may hold defaults that would not pass today's checks. */
 export const AttributeDef = AttributeBase;
@@ -263,6 +304,8 @@ export const AttributeDef = AttributeBase;
 export const AttributeDefInput = AttributeBase.superRefine((d, ctx) => {
   const problem = attributeProblem(d, d.default);
   if (problem) ctx.addIssue({ code: 'custom', path: ['default'], message: problem });
+  if (d.min !== undefined && d.max !== undefined && d.min > d.max) ctx.addIssue({ code: 'custom', path: ['max'], message: 'The largest must not be below the smallest' });
+  if (d.minDate && d.maxDate && d.minDate > d.maxDate) ctx.addIssue({ code: 'custom', path: ['maxDate'], message: 'The latest date must not be before the earliest' });
 });
 export type AttributeDef = z.infer<typeof AttributeDef>;
 
@@ -285,7 +328,8 @@ export const EntityTypeInput = z.object({
   name: z.string().trim().min(1).max(60),
   plural: z.string().trim().min(1).max(60),
   icon: z.string().max(40).default('box'),
-  color: Hex.default('#0f62fe'),
+  /** null = the project's colour, followed when that changes. */
+  color: Hex.nullable().default('#0f62fe'),
   geometry: z.enum(GEOMETRY_KINDS).default('none'),
   marker: Marker.default({ style: 'dot', rotateBy: null }),
   attributes: z.array(AttributeDefInput).max(100).default([]),
@@ -302,6 +346,8 @@ export const EntityTypeDto = z.object({
   plural: z.string(),
   icon: z.string(),
   color: z.string(),
+  /** The colour is the project's, because the type has none of its own. */
+  followsProject: z.boolean().optional(),
   geometry: z.enum(GEOMETRY_KINDS),
   marker: Marker,
   attributes: z.array(AttributeDef),

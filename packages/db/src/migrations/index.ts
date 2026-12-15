@@ -24,6 +24,9 @@ import * as p0022 from './platform/0022_pay_moved.js';
 import * as p0023 from './platform/0023_payment_method.js';
 import * as p0024 from './platform/0024_payment_surcharge.js';
 import * as p0025 from './platform/0025_payment_receipts.js';
+import * as p0026 from './platform/0026_support_ticket_extras.js';
+import * as p0027 from './platform/0027_support_teams.js';
+import * as p0028 from './platform/0028_support_comment_threads.js';
 import * as i0001 from './identity/0001_identity.js';
 import * as i0002 from './identity/0002_org_client.js';
 import * as i0003 from './identity/0003_org_blocked.js';
@@ -79,6 +82,15 @@ import * as t0045 from './tenant/0045_dataset_variants.js';
 import * as t0046 from './tenant/0046_live_datasets.js';
 import * as t0047 from './tenant/0047_inline_metrics.js';
 import * as t0048 from './tenant/0048_plan_allowance.js';
+import * as t0049 from './tenant/0049_type_color_follows.js';
+import * as t0050 from './tenant/0050_work_form.js';
+import * as t0051 from './tenant/0051_simple_tasks.js';
+import * as t0052 from './tenant/0052_form_on_task.js';
+import * as t0053 from './tenant/0053_form_submission_type.js';
+import * as t0054 from './tenant/0054_task_comments.js';
+import * as t0055 from './tenant/0055_task_links.js';
+import * as t0056 from './tenant/0056_cancelled_status.js';
+import * as t0057 from './tenant/0057_repeat_until.js';
 
 // Explicit registries (not filesystem globbing) so migrations bundle and typecheck.
 const platform: Record<string, Migration> = {
@@ -107,6 +119,9 @@ const platform: Record<string, Migration> = {
   '0023_payment_method': p0023,
   '0024_payment_surcharge': p0024,
   '0025_payment_receipts': p0025,
+  '0026_support_ticket_extras': p0026,
+  '0027_support_teams': p0027,
+  '0028_support_comment_threads': p0028,
 };
 const tenant: Record<string, Migration> = {
   '0001_rls_foundation': t0001,
@@ -157,6 +172,15 @@ const tenant: Record<string, Migration> = {
   '0046_live_datasets': t0046,
   '0047_inline_metrics': t0047,
   '0048_plan_allowance': t0048,
+  '0049_type_color_follows': t0049,
+  '0050_work_form': t0050,
+  '0051_simple_tasks': t0051,
+  '0052_form_on_task': t0052,
+  '0053_form_submission_type': t0053,
+  '0054_task_comments': t0054,
+  '0055_task_links': t0055,
+  '0056_cancelled_status': t0056,
+  '0057_repeat_until': t0057,
 };
 
 const provider = (m: Record<string, Migration>): MigrationProvider => ({

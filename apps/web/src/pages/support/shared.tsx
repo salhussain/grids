@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import type { HelpDeskConfig, SupportLabel, TicketSummary } from '@grids/schema';
-import { cx } from '@grids/ui';
+import { cx, type ListboxOption } from '@grids/ui';
+import { Maximize2, Minimize2, UserRound } from 'lucide-react';
 import type { ComponentType } from 'react';
 import { api } from '../../api';
 
@@ -20,6 +21,73 @@ export function useDesk(tenantId: string, enabled = true) {
   if (q.data) ORDER = q.data.stages;
   return q;
 }
+/** A team's coloured square (labels are round dots, teams square ones). */
+export const TeamMark = ({ color }: { color: string }) => (
+  <i className="size-2.5 shrink-0 rounded-[3px]" style={{ background: color }} />
+);
+/** The day a template's "due in N days" lands on, as YYYY-MM-DD. */
+export const dueInDays = (days: number) =>
+  new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+
+/** Grows a create dialog to most of the window, and back. */
+export function ExpandToggle({ expanded, onToggle }: { expanded: boolean; onToggle(): void }) {
+  const Icon = expanded ? Minimize2 : Maximize2;
+  const label = expanded ? 'Collapse' : 'Expand';
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      aria-pressed={expanded}
+      onClick={onToggle}
+      className="hidden size-6 items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-100 hover:text-ink sm:flex"
+    >
+      <Icon className="size-3.5" />
+    </button>
+  );
+}
+
+/** The people a ticket can go to, as Linear lists them: nobody, who has it, you, then the ticket's team and everyone else. */
+export function assigneeOptions(
+  people: { id: string; name: string }[],
+  {
+    me,
+    current,
+    team,
+  }: { me: string; current?: string | null; team?: { label: string; members: string[] } },
+): ListboxOption<string>[] {
+  const top = [...new Set([current, me])].flatMap((id) => people.filter((p) => p.id === id));
+  const rest = people.filter((p) => !top.includes(p));
+  const inTeam = team ? rest.filter((p) => team.members.includes(p.id)) : [];
+  const others = rest.filter((p) => !inTeam.includes(p));
+  const row = (p: { id: string; name: string }, more: Partial<ListboxOption<string>>) => ({
+    value: p.id,
+    label: p.name,
+    icon: personIcon(p.name),
+    ...more,
+  });
+  return [
+    { value: '__none', label: 'No assignee', icon: NobodyIcon, shortcut: '0' },
+    ...top.map((p, i) => row(p, { shortcut: String(i + 1) })),
+    ...inTeam.map((p) => row(p, { group: `${team!.label} members` })),
+    ...others.map((p) => row(p, { group: inTeam.length ? 'Other people' : 'People' })),
+  ];
+}
+/** A person in a dashed ring: nobody yet. */
+export function NobodyIcon() {
+  return (
+    <span className="flex size-[18px] items-center justify-center rounded-full border border-dashed border-zinc-400">
+      <UserRound className="size-3 text-zinc-400" />
+    </span>
+  );
+}
+
+/** A person's initials, as the icon of their choice in a list. */
+export const personIcon = (name: string) =>
+  function PersonIcon() {
+    return <Avatar name={name} size={18} />;
+  };
+
 /** The people a ticket can be given to. */
 export function useHandlers(tenantId: string, enabled = true) {
   return useQuery({
@@ -38,6 +106,35 @@ export const KIND_TEXT = {
 
 /** Where a ticket is: a coloured dot and the organisation's own name for the stage. */
 const KIND_COLOR = { open: '#a1a1aa', active: '#f59e0b', done: '#10b981' } as const;
+/** The marks a task status can pick, in order: not begun, five steps of progress, finished, and dropped. */
+const MARKS: Record<string, { kind: Stage['kind']; fill?: number; cross?: boolean }> = {
+  ring: { kind: 'open' },
+  'pie-1': { kind: 'active', fill: 1 / 6 },
+  'pie-2': { kind: 'active', fill: 2 / 6 },
+  'pie-3': { kind: 'active', fill: 3 / 6 },
+  'pie-4': { kind: 'active', fill: 4 / 6 },
+  'pie-5': { kind: 'active', fill: 5 / 6 },
+  tick: { kind: 'done' },
+  cross: { kind: 'done', cross: true },
+};
+export const STATUS_MARKS = [
+  { value: 'ring', label: 'Not begun' },
+  { value: 'pie-1', label: 'Just begun' },
+  { value: 'pie-2', label: 'A third done' },
+  { value: 'pie-3', label: 'Half done' },
+  { value: 'pie-4', label: 'Two thirds done' },
+  { value: 'pie-5', label: 'Nearly done' },
+  { value: 'tick', label: 'Done' },
+  { value: 'cross', label: 'Closed' },
+];
+/** The mark a status has while none is picked for it. */
+export const markOf = (kind: Stage['kind'], key?: string | null) =>
+  kind === 'open' ? 'ring' : kind === 'active' ? 'pie-3' : key === 'closed' ? 'cross' : 'tick';
+const CROSS_COLOR = '#71717a';
+/** The colour a mark has while none is picked for it. */
+export const markColor = (mark: string) =>
+  MARKS[mark]?.cross ? CROSS_COLOR : KIND_COLOR[MARKS[mark]?.kind ?? 'open'];
+
 /**
  * Where a ticket is, as Linear draws it: a dashed ring for waiting, a ring that fills up through the stages being
  * worked on, a tick for finished (and a cross for "closed").
@@ -45,18 +142,30 @@ const KIND_COLOR = { open: '#a1a1aa', active: '#f59e0b', done: '#10b981' } as co
 export function StageDot({
   kind,
   stageKey,
+  icon,
+  color: picked,
   size = 16,
   className,
 }: {
   kind: Stage['kind'];
   stageKey?: string;
+  /** The mark picked for it (task statuses can have one); otherwise it follows from the stage. */
+  icon?: string;
+  /** The colour picked for it. */
+  color?: string;
   size?: number;
   className?: string;
 }) {
-  const color = stageKey === 'closed' ? '#71717a' : KIND_COLOR[kind];
+  const mark = icon ? MARKS[icon] : undefined;
+  const shape = mark?.kind ?? kind;
+  const cross = mark ? !!mark.cross : stageKey === 'closed';
+  const color = picked ?? (cross ? CROSS_COLOR : KIND_COLOR[shape]);
   const same = ORDER.filter((x) => x.kind === 'active');
   const at = same.findIndex((x) => x.key === stageKey);
-  const f = kind === 'active' ? (at < 0 ? 0.5 : (at + 1) / (same.length + 1)) : 0;
+  const f =
+    shape === 'active'
+      ? (mark?.fill ?? (at < 0 ? 0.5 : (at + 1) / (same.length + 1)))
+      : 0;
   const a = f * Math.PI * 2;
   const [x, y] = [8 + 3 * Math.sin(a), 8 - 3 * Math.cos(a)];
   return (
@@ -67,7 +176,7 @@ export function StageDot({
       className={cx('shrink-0', className)}
       aria-hidden
     >
-      {kind === 'open' && (
+      {shape === 'open' && (
         <circle
           cx="8"
           cy="8"
@@ -78,7 +187,7 @@ export function StageDot({
           strokeDasharray="2 2"
         />
       )}
-      {kind === 'active' && (
+      {shape === 'active' && (
         <>
           <circle cx="8" cy="8" r="6" fill="none" stroke={color} strokeWidth="1.6" />
           <path
@@ -87,10 +196,10 @@ export function StageDot({
           />
         </>
       )}
-      {kind === 'done' && (
+      {shape === 'done' && (
         <>
           <circle cx="8" cy="8" r="7" fill={color} />
-          {stageKey === 'closed' ? (
+          {cross ? (
             <path
               d="M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8"
               stroke="#fff"
@@ -112,11 +221,12 @@ export function StageDot({
     </svg>
   );
 }
-export function StagePill({ stage }: { stage: Stage | null }) {
+export function StagePill({ stage }: { stage: (Stage & { icon?: string; color?: string }) | null }) {
   if (!stage) return null;
   return (
     <span className="inline-flex items-center gap-1.5 text-xs whitespace-nowrap text-zinc-700">
-      <StageDot kind={stage.kind} stageKey={stage.key} /> {stage.label}
+      <StageDot kind={stage.kind} stageKey={stage.key} icon={stage.icon} color={stage.color} />{' '}
+      {stage.label}
     </span>
   );
 }
@@ -249,11 +359,15 @@ const stageIcons = new Map<string, ComponentType<{ className?: string }>>();
 export function stageIcon(
   kind: Stage['kind'],
   key?: string,
+  icon?: string,
+  color?: string,
 ): ComponentType<{ className?: string }> {
-  const id = `${kind}:${key ?? ''}:${ORDER.map((o) => o.key).join(',')}`;
+  const id = `${kind}:${key ?? ''}:${icon ?? ''}:${color ?? ''}:${ORDER.map((o) => o.key).join(',')}`;
   let c = stageIcons.get(id);
   if (!c) {
-    c = ({ className }) => <StageDot kind={kind} stageKey={key} className={className} />;
+    c = ({ className }) => (
+      <StageDot kind={kind} stageKey={key} icon={icon} color={color} className={className} />
+    );
     stageIcons.set(id, c);
   }
   return c;

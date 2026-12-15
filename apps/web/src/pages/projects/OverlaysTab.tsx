@@ -63,7 +63,7 @@ export function OverlaysTab() {
               <MapIcon className="size-4" /> Open explorer
             </Link>
             {can('manager') && (
-              <Button size="sm" icon={Plus} onClick={() => setEditing('new')}>
+              <Button icon={Plus} onClick={() => setEditing('new')}>
                 New overlay
               </Button>
             )}
@@ -72,7 +72,7 @@ export function OverlaysTab() {
       />
       {!list.data.length ? (
         <EmptyState icon={Layers} title="No map overlays yet">
-          An overlay colours the places on the explorer map by an indicator. Pick a data element, how to aggregate it and a colour scale.
+          An overlay colours the places on the explorer map by an indicator. Pick an indicator, how to aggregate it and a colour scale.
         </EmptyState>
       ) : (
         groups.map(([g, items]) => (
@@ -214,16 +214,16 @@ function OverlayEditor({ overlay, groupOptions, onClose }: { overlay: MapOverlay
               value={f.dataset ? 'dataset' : 'element'}
               onChange={(v) => set(v === 'dataset' ? { element: null, dataset: { dataset: '', entityColumn: '', entityKey: 'code', entityType: null, valueColumn: null, timeColumn: null } } : { dataset: null, element: '' })}
               options={[
-                { value: 'element', label: 'An indicator', description: 'Values reported by forms and jobs' },
+                { value: 'element', label: 'An indicator', description: 'Values reported by forms and automations' },
                 { value: 'dataset', label: 'A dataset', description: 'A table whose rows name the place they are about' },
               ]}
             />
           </Field>
           {!f.dataset && (
-            <Field label="Data element" hint="The indicator to colour by">
+            <Field label="Indicator" hint="The indicator to colour by">
               <Listbox
                 searchable
-                label="Data element"
+                label="Indicator"
                 placeholder="Choose an indicator"
                 value={f.element ?? null}
                 onChange={(element) => set({ element })}

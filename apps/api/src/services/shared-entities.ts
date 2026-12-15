@@ -2,6 +2,7 @@ import { sql } from 'kysely';
 import { DataError, entityType, moveEntity, upsertEntities, importEntityRows } from '@grids/data';
 import type { EntityDetail, EntityInput, EntityQuery, EntitySummary, EntityUpdate, Geometry, ImportRowsInput, Page, PointGeometry } from '@grids/schema';
 import type { z } from 'zod';
+import { NOBODY, hiddenAttributes, withoutHidden, type Viewer } from './confidential.js';
 import { badRequest, conflict, forbidden, notFound } from '../errors.js';
 import { audit, type Actor, type ServiceContext } from './context.js';
 import { assertOrgManage } from './org-types.js';
@@ -22,8 +23,15 @@ export class SharedEntityService {
     return assertOrgManage(this.ctx, actor, tenantId, 'Managing shared entities requires the projects.manage permission.');
   }
 
+  /** Members read shared entities; confidential values go to the organisation's admins only. */
+  private async viewer(actor: Actor, tenantId: string): Promise<Viewer> {
+    const policy = await workspacePolicy(this.ctx, actor, tenantId);
+    if (!policy) throw forbidden('You are not a member of this organisation.');
+    return policy.role === 'org_admin' || policy.has('projects.manage') ? { role: 'manager', groups: 'all' } : NOBODY;
+  }
+
   async list(actor: Actor, tenantId: string, query: EntityQuery): Promise<Page<EntitySummary>> {
-    if (!(await workspacePolicy(this.ctx, actor, tenantId))) throw forbidden('You are not a member of this organisation.');
+    const viewer = await this.viewer(actor, tenantId);
     return this.projects.cellTx(tenantId, async (tx) => {
       let q = tx
         .selectFrom('entity as e')
@@ -41,7 +49,8 @@ export class SharedEntityService {
         q.select([...this.projects.summarySelect(null)]).orderBy('t.sort').orderBy('t.name').orderBy('e.name').limit(query.pageSize).offset((query.page - 1) * query.pageSize).execute(),
         q.select((eb) => eb.fn.countAll<string>().as('n')).executeTakeFirstOrThrow(),
       ]);
-      return { items: items.map((r) => this.projects.toSummary(r as never)), total: Number(total.n), page: query.page, pageSize: query.pageSize };
+      const hidden = await hiddenAttributes(tx, null, viewer);
+      return { items: items.map((r) => this.projects.toSummary({ ...r, attributes: withoutHidden(r.attributes as Record<string, unknown>, hidden.get(r.type_key)) } as never)), total: Number(total.n), page: query.page, pageSize: query.pageSize };
     });
   }
 
@@ -62,7 +71,7 @@ export class SharedEntityService {
 
   /** One shared entity with its place in the hierarchy. (Values and history are per project, so they are not shown here.) */
   async detail(actor: Actor, tenantId: string, id: string): Promise<EntityDetail> {
-    if (!(await workspacePolicy(this.ctx, actor, tenantId))) throw forbidden('You are not a member of this organisation.');
+    const viewer = await this.viewer(actor, tenantId);
     return this.projects.cellTx(tenantId, async (tx) => {
       const r = await tx
         .selectFrom('entity as e')
@@ -84,8 +93,9 @@ export class SharedEntityService {
         select a.id, a.name, t.name as type_name from entity a join entity_type t on t.id = a.type_id
         where a.path @> ${r.path}::ltree and a.id <> ${id} order by nlevel(a.path)
       `.execute(tx);
+      const hidden = (await hiddenAttributes(tx, null, viewer)).get(r.type_key);
       return {
-        ...this.projects.toSummary(r as never),
+        ...this.projects.toSummary({ ...r, attributes: withoutHidden(r.attributes as Record<string, unknown>, hidden) } as never),
         version: r.version,
         geometry: r.geo ? (JSON.parse(r.geo) as Geometry) : null,
         point: r.point ? (JSON.parse(r.point) as PointGeometry) : null,
@@ -124,7 +134,7 @@ export class SharedEntityService {
         const cur = await tx
           .selectFrom('entity as e')
           .innerJoin('entity_type as t', 't.id', 'e.type_id')
-          .select(['e.id', 'e.code', 'e.name', 'e.version', 'e.parent_id', 'e.type_id', 't.key as type_key', sql<string>`e.path::text`.as('path')])
+          .select(['e.id', 'e.code', 'e.name', 'e.version', 'e.parent_id', 'e.type_id', 'e.attributes', 't.key as type_key', sql<string>`e.path::text`.as('path')])
           .where('e.id', '=', id)
           .where('e.project_id', 'is', null)
           .executeTakeFirst();
@@ -135,6 +145,7 @@ export class SharedEntityService {
           if (dupe) throw conflict('Code taken', `Another entity already has the code "${input.code}".`);
           await tx.updateTable('entity').set({ code: input.code }).where('id', '=', id).execute();
         }
+        this.projects.checkChanged((await entityType(tx, null, cur.type_key)).attributes, (cur.attributes ?? {}) as Record<string, unknown>, input.attributes);
         await upsertEntities(tx, {
           tenantId,
           projectId: null,

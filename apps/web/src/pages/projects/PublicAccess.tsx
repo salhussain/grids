@@ -130,7 +130,7 @@ export function PublicAccessFields({
   // How the open link works is part of "Publicly available"; invitations show only what invitations need.
   const showSettings = part === 'settings';
   const linksOn = pa.enabled || pa.inviteOnly;
-  // A form about a place needs to know which place each link is for.
+  // A link to a form about a place can name the place, or leave each person to choose it.
   const needsPlace = !!subjectType && subjectType.key !== PROJECT_SUBJECT;
   const [place, setPlace] = useState<string | null>(null);
   // The language the links open the form in; blank leaves it to each person (their browser's, else the form's own).
@@ -459,6 +459,7 @@ export function PublicAccessFields({
                   </Button>
                 )}
               </div>
+              <ErrorNotice error={create.error} />
               {shared && (
                 <div className="flex items-center gap-2">
                   <input

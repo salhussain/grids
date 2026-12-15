@@ -2,8 +2,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, Outlet, useParams, useRouterState } from '@tanstack/react-router';
-import { ErrorNotice, Loading, cx } from '@grids/ui';
-import { BarChart3, Boxes, ClipboardList, Database, Eye, FolderTree, Gauge, Globe, History, Inbox, KeyRound, Layers, ListChecks, Lock, Plug, Repeat, Settings, Shapes, ShieldCheck, Sigma, SlidersHorizontal, UserCog, Users, Workflow } from 'lucide-react';
+import { Button, ErrorNotice, Loading, cx } from '@grids/ui';
+import { BarChart3, Boxes, ClipboardList, Database, Eye, FolderTree, Gauge, Globe, History, Inbox, KeyRound, Layers, ListChecks, Lock, Plug, Repeat, Settings, Shapes, ShieldCheck, Sigma, SlidersHorizontal, UserCog, Users, Workflow, type LucideIcon } from 'lucide-react';
 import { api } from '../../api';
 import { useProjectEvents } from '../../live';
 import { contrastOn } from '../../theme';
@@ -12,8 +12,13 @@ import { iconOf, ProjectProvider, projectCtx } from './context';
 import { ProjectExplorer } from './ProjectExplorer';
 import { StatusBadge } from './StatusBadge';
 
+interface MenuItem {
+  to: string;
+  label: string;
+  icon: LucideIcon;
+}
 /** The project's own menu: configuration first, grouped like the work. */
-const MENU = [
+const MENU: { section: string; items: MenuItem[] }[] = [
   {
     section: 'Project',
     items: [
@@ -34,10 +39,11 @@ const MENU = [
   {
     section: 'Data',
     items: [
-      { to: 'data', label: 'Data elements', icon: Sigma },
-      { to: 'data-groups', label: 'Data groups', icon: Layers },
+      { to: 'data', label: 'Indicators', icon: Sigma },
+      { to: 'data-groups', label: 'Indicator groups', icon: Layers },
       { to: 'datasets', label: 'Datasets', icon: Database },
-      { to: 'jobs', label: 'Jobs', icon: Workflow },
+      { to: 'jobs', label: 'Automations', icon: Workflow },
+      { to: 'runs', label: 'Run history', icon: History },
       { to: 'connections', label: 'Connections', icon: Plug },
       { to: 'variables', label: 'Variables', icon: KeyRound },
     ],
@@ -59,14 +65,14 @@ const MENU = [
     ],
   },
   {
-    section: 'Work',
+    section: 'Tasks',
     items: [
-      { to: 'work', label: 'Work', icon: ListChecks },
-      { to: 'work-schedules', label: 'Recurring', icon: Repeat },
-      { to: 'work-types', label: 'Work types', icon: SlidersHorizontal },
+      { to: 'work', label: 'Tasks', icon: ListChecks },
+      { to: 'work-types', label: 'Task types', icon: SlidersHorizontal },
+      { to: 'work-schedules', label: 'Recurring tasks', icon: Repeat },
     ],
   },
-] as const;
+];
 
 /** A project: header, side menu, and the project context for its pages. */
 export function ProjectLayout() {
@@ -156,9 +162,9 @@ export function ProjectLayout() {
             <V className="size-3.5" /> {p.visibility}
           </span>
           {p.archived && <span className="border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-amber-800">Archived</span>}
-          <button type="button" onClick={() => setPreviewing(true)} className="inline-flex h-8 items-center gap-1.5 bg-accent-600 px-3 text-sm font-medium text-on-accent hover:bg-accent-700">
-            <Eye className="size-4" /> Preview
-          </button>
+          <Button icon={Eye} onClick={() => setPreviewing(true)}>
+            Preview
+          </Button>
         </div>
       </div>
       <div className="grid gap-6 lg:grid-cols-[200px_minmax(0,1fr)]">

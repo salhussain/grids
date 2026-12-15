@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Monitor, Moon, Search, Sun } from 'lucide-react';
+import { Check, ChevronDown, CornerDownRight, Monitor, Moon, Search, Sun } from 'lucide-react';
 import { Children, Fragment, isValidElement, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactElement, type ReactNode, type SelectHTMLAttributes } from 'react';
 import { createPortal } from 'react-dom';
 import { cx } from './components';
@@ -10,8 +10,16 @@ export interface ListboxOption<T extends string> {
   /** Secondary line under the label. */
   description?: ReactNode;
   icon?: React.ComponentType<{ className?: string }>;
+  /** How far down a tree it sits: it is set in that far, with a corner arrow. */
+  depth?: number;
   /** Text used for type-ahead (defaults to the label when it is a string). */
   text?: string;
+  /** Shown greyed out, and cannot be picked. */
+  disabled?: boolean;
+  /** A heading drawn above the first of the options that share it. */
+  group?: string;
+  /** A number key that picks this one while nothing is typed; it is shown at the end of the row. */
+  shortcut?: string;
 }
 
 /**
@@ -27,6 +35,9 @@ export function Listbox<T extends string>({
   className,
   align = 'start',
   compact,
+  dense,
+  beside,
+  searchPlaceholder,
   disabled,
   searchable,
   onSearch,
@@ -35,8 +46,14 @@ export function Listbox<T extends string>({
   values,
   onChangeMany,
   trigger,
+  grid,
+  checkboxes,
 }: {
   value: T | null;
+  /** The options as a grid of their icons alone; each name shows on hover and is still searched. */
+  grid?: boolean;
+  /** With several choices, a tick box in front of each instead of a mark at the end. */
+  checkboxes?: boolean;
   /** Several choices at once: pass `values` and `onChangeMany`; the list stays open while ticking. */
   values?: T[];
   onChangeMany?(v: T[]): void;
@@ -58,6 +75,12 @@ export function Listbox<T extends string>({
   searchable?: boolean;
   /** The options come from somewhere that does the searching (a server): called as the person types, and the list is shown as given instead of being filtered here. */
   onSearch?(query: string): void;
+  /** A tighter, narrower list for side panels: one line per choice, and no search box over a handful. */
+  dense?: boolean;
+  /** Opens at the side of the button (towards the start of the line) when there is room, as a side panel's menus do. */
+  beside?: boolean;
+  /** Words in the search box; giving them keeps the box however few the choices are. */
+  searchPlaceholder?: string;
 }) {
   const id = useId();
   const [open, setOpen] = useState(false);
@@ -68,6 +91,8 @@ export function Listbox<T extends string>({
   const [box, setBox] = useState<CSSProperties | null>(null);
   const typed = useRef({ text: '', at: 0 });
   const search = useRef<HTMLInputElement>(null);
+  const hasSearch =
+    !!searchable && !(dense && !onSearch && !searchPlaceholder && options.length <= 6);
   const [query, setQuery] = useState('');
   const multiple = !!values;
   const picked = multiple ? options.filter((o) => values.includes(o.value)) : [];
@@ -82,7 +107,6 @@ export function Listbox<T extends string>({
       return;
     }
     setActive(Math.max(0, options.findIndex((o) => (multiple ? values.includes(o.value) : o.value === value))));
-    (searchable ? search.current : list.current)?.focus();
     const close = (e: MouseEvent) => !root.current?.contains(e.target as Node) && !pop.current?.contains(e.target as Node) && setOpen(false);
     document.addEventListener('mousedown', close);
     return () => document.removeEventListener('mousedown', close);
@@ -104,10 +128,24 @@ export function Listbox<T extends string>({
       const scope = root.current?.closest('.brand-scope');
       const look = scope ? getComputedStyle(scope) : null;
       const brand = look && look.getPropertyValue('--brand-600').trim() ? ({ '--brand-600': look.getPropertyValue('--brand-600').trim(), '--brand-contrast': look.getPropertyValue('--brand-contrast').trim() } as CSSProperties) : {};
+      // Beside the button: level with its top, or with its bottom when the button is low on the screen.
+      const room = rtl ? window.innerWidth - r.right : r.left;
+      const width = 224;
+      if (beside && room >= width + 12) {
+        const rise = window.innerHeight - r.top < 260 && r.bottom > window.innerHeight - r.top;
+        return setBox({
+          ...brand,
+          position: 'fixed',
+          width,
+          maxHeight: Math.min(400, (rise ? r.bottom : window.innerHeight - r.top) - 12),
+          ...(rise ? { bottom: window.innerHeight - r.bottom } : { top: r.top }),
+          ...(rtl ? { left: r.right + 6 } : { right: window.innerWidth - r.left + 6 }),
+        });
+      }
       setBox({
         ...brand,
         position: 'fixed',
-        minWidth: trigger ? Math.max(r.width, 320) : r.width,
+        minWidth: trigger ? Math.max(r.width, dense ? 208 : 320) : r.width,
         maxWidth: 'calc(100vw - 16px)',
         maxHeight: Math.max(120, Math.min(400, up ? above : below)),
         ...(up ? { bottom: window.innerHeight - r.top + 4 } : { top: r.bottom + 4 }),
@@ -121,7 +159,13 @@ export function Listbox<T extends string>({
       window.removeEventListener('resize', place);
       window.removeEventListener('scroll', place, true);
     };
-  }, [open, align]);
+  }, [open, align, beside]);
+
+  // Keys go to the list (or its search box) once it is on the page: it is drawn a moment after opening.
+  const drawn = !!box;
+  useEffect(() => {
+    if (open && drawn) (hasSearch ? search.current : list.current)?.focus({ preventScroll: true });
+  }, [open, drawn]);
 
   // Keep the active option in view by scrolling the list itself (scrollIntoView would also scroll the page behind).
   useEffect(() => {
@@ -134,7 +178,7 @@ export function Listbox<T extends string>({
 
   const choose = (i: number) => {
     const o = shown[i];
-    if (!o) return;
+    if (!o || o.disabled) return;
     if (multiple) {
       onChangeMany?.(values.includes(o.value) ? values.filter((v) => v !== o.value) : [...values, o.value]);
       setActive(i);
@@ -145,17 +189,33 @@ export function Listbox<T extends string>({
     root.current?.querySelector('button')?.focus();
   };
   const onKey = (e: React.KeyboardEvent) => {
-    if (e.key === 'ArrowDown') setActive((a) => Math.min(shown.length - 1, a + 1));
-    else if (e.key === 'ArrowUp') setActive((a) => Math.max(0, a - 1));
-    else if (e.key === 'Home' && !searchable) setActive(0);
-    else if (e.key === 'End' && !searchable) setActive(shown.length - 1);
-    else if (e.key === 'Enter' || (e.key === ' ' && !searchable)) choose(active);
+    const numbered = query ? -1 : shown.findIndex((o) => o.shortcut === e.key);
+    if (numbered >= 0) {
+      e.preventDefault();
+      choose(numbered);
+      return;
+    }
+    // In a grid up and down go a row; left and right go one along, unless they are moving the search caret.
+    const cells = grid ? [...(list.current?.querySelectorAll<HTMLElement>('[data-index]') ?? [])] : [];
+    const row = cells.filter((c) => c.offsetTop === cells[0]!.offsetTop).length || 1;
+    if (e.key === 'ArrowDown') setActive((a) => Math.min(shown.length - 1, a + row));
+    else if (e.key === 'ArrowUp') setActive((a) => Math.max(0, a - row));
+    else if (grid && !query && (e.key === 'ArrowLeft' || e.key === 'ArrowRight'))
+      setActive((a) => Math.max(0, Math.min(shown.length - 1, a + (e.key === 'ArrowRight' ? 1 : -1))));
+    else if (e.key === 'Home' && !hasSearch) setActive(0);
+    else if (e.key === 'End' && !hasSearch) setActive(shown.length - 1);
+    else if (e.key === 'Enter' || (e.key === ' ' && !hasSearch)) choose(active);
     else if (e.key === 'Escape' || e.key === 'Tab') {
       setOpen(false);
-      if (e.key === 'Escape') root.current?.querySelector('button')?.focus();
+      if (e.key === 'Escape') {
+        // Only the list closes, not the dialog it sits in.
+        e.preventDefault();
+        e.stopPropagation();
+        root.current?.querySelector('button')?.focus();
+      }
       return;
     } else if (e.key.length === 1) {
-      if (searchable) return; // typing goes to the search box
+      if (hasSearch) return; // typing goes to the search box
       const now = Date.now();
       typed.current = { text: (now - typed.current.at < 700 ? typed.current.text : '') + e.key.toLowerCase(), at: now };
       const i = shown.findIndex((o) => textOf(o).startsWith(typed.current.text));
@@ -224,11 +284,19 @@ export function Listbox<T extends string>({
           ref={pop}
           onKeyDown={onKey}
           style={box}
-          className="z-[100] flex flex-col border border-zinc-300 bg-snow text-ink shadow-lg"
+          className={cx(
+            'z-[100] flex flex-col bg-snow text-ink shadow-lg border',
+            dense ? 'overflow-hidden rounded-xl border-zinc-200' : 'border-zinc-300',
+          )}
         >
-          {searchable && (
-            <div className="relative shrink-0 border-b border-zinc-200 p-2">
-              <Search className="pointer-events-none absolute start-4 top-1/2 size-4 -translate-y-1/2 text-zinc-400" />
+          {hasSearch && (
+            <div className={cx('relative shrink-0 border-b border-zinc-200', dense ? 'p-1' : 'p-2')}>
+              <Search
+                className={cx(
+                  'pointer-events-none absolute top-1/2 -translate-y-1/2 text-zinc-400',
+                  dense ? 'start-3 size-3.5' : 'start-4 size-4',
+                )}
+              />
               <input
                 ref={search}
                 value={query}
@@ -238,8 +306,13 @@ export function Listbox<T extends string>({
                   setActive(0);
                 }}
                 aria-label={`Search ${label ?? ''}`}
-                placeholder="Search"
-                className="h-8 w-full border border-zinc-300 bg-snow ps-8 pe-2 text-sm focus:border-accent-600 focus:outline-none"
+                placeholder={searchPlaceholder ?? 'Search'}
+                className={cx(
+                  'w-full bg-snow ps-8 pe-2 focus:outline-none',
+                  dense
+                    ? 'h-7 text-[13px]'
+                    : 'h-8 border border-zinc-300 text-sm focus:border-accent-600',
+                )}
               />
             </div>
           )}
@@ -251,33 +324,95 @@ export function Listbox<T extends string>({
           aria-label={label}
           tabIndex={-1}
           aria-activedescendant={`${id}-o${active}`}
-          className="relative min-h-0 flex-1 overflow-auto py-1 focus:outline-none"
+          className={cx(
+            'relative min-h-0 flex-1 overflow-auto focus:outline-none',
+            grid ? 'grid grid-cols-[repeat(auto-fill,minmax(2.5rem,1fr))] content-start gap-1 p-2' : 'py-1',
+          )}
         >
-          {!shown.length && <li className="px-3 py-3 text-sm text-zinc-500">Nothing matches.</li>}
+          {!shown.length && <li className="col-span-full px-3 py-3 text-sm text-zinc-500">Nothing matches.</li>}
           {shown.map((o, i) => {
             const selected = multiple ? values.includes(o.value) : o.value === value;
-            const OIcon = o.icon;
+            const OIcon = o.depth ? CornerDownRight : o.icon;
+            if (grid)
+              return (
+                <li
+                  key={o.value}
+                  id={`${id}-o${i}`}
+                  data-index={i}
+                  role="option"
+                  aria-selected={selected}
+                  aria-label={o.text ?? String(o.label)}
+                  title={o.text ?? String(o.label)}
+                  onMouseEnter={() => setActive(i)}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    choose(i);
+                  }}
+                  className={cx(
+                    'flex aspect-square cursor-pointer items-center justify-center border',
+                    selected ? 'border-accent-600 bg-accent-50 text-accent-700' : 'border-transparent text-zinc-600',
+                    i === active && !selected && 'bg-zinc-100 text-ink',
+                  )}
+                >
+                  {OIcon && <OIcon className="size-5" />}
+                </li>
+              );
             return (
+              <Fragment key={o.value}>
+                {o.group && o.group !== shown[i - 1]?.group && (
+                  <li role="presentation" className="px-2.5 pt-2 pb-1 text-xs text-zinc-500">
+                    {o.group}
+                  </li>
+                )}
               <li
-                key={o.value}
                 id={`${id}-o${i}`}
                 data-index={i}
                 role="option"
                 aria-selected={selected}
+                aria-disabled={o.disabled || undefined}
                 onMouseEnter={() => setActive(i)}
                 onMouseDown={(e) => {
                   e.preventDefault();
                   choose(i);
                 }}
-                className={cx('flex cursor-pointer items-center gap-2.5 px-3 py-2 text-sm whitespace-nowrap', i === active && 'bg-zinc-100', selected && 'font-medium')}
+                style={o.depth ? { paddingInlineStart: (dense ? 6 : 12) + o.depth * 20 } : undefined}
+                className={cx(
+                  'flex cursor-pointer items-center whitespace-nowrap',
+                  dense ? 'mx-1 gap-2 rounded-md px-1.5 py-1 text-[13px]' : 'gap-2.5 px-3 py-2 text-sm',
+                  i === active && 'bg-zinc-100',
+                  o.disabled && 'cursor-default opacity-50',
+                  selected && !dense && 'font-medium',
+                )}
               >
+                {(dense || checkboxes) && multiple && (
+                  <span
+                    aria-hidden
+                    className={cx(
+                      'flex shrink-0 items-center justify-center border',
+                      dense ? 'size-3.5 rounded-[4px]' : 'size-4',
+                      selected ? 'border-accent-600 bg-accent-600 text-white' : 'border-zinc-300',
+                    )}
+                  >
+                    {selected && <Check className="size-3" />}
+                  </span>
+                )}
                 {OIcon && <OIcon className="size-4 shrink-0 text-zinc-500" />}
                 <span className="min-w-0 flex-1">
                   <span className="block text-ink">{o.label}</span>
-                  {o.description && <span className="block text-xs font-normal whitespace-normal text-zinc-500">{o.description}</span>}
+                  {o.description && !dense && <span className="block text-xs font-normal whitespace-normal text-zinc-500">{o.description}</span>}
                 </span>
-                <Check className={cx('size-4 shrink-0 text-accent-600', !selected && 'invisible')} />
+                {!((dense || checkboxes) && multiple) && <Check
+                  className={cx(
+                    'shrink-0 text-accent-600',
+                    dense ? 'size-3.5' : 'size-4',
+                    !selected && 'invisible',
+                  )}
+                />}
+                {o.shortcut !== undefined && (
+                  <span className="num w-3 text-center text-xs text-zinc-400">{o.shortcut}</span>
+                )}
               </li>
+              </Fragment>
             );
           })}
         </ul>
@@ -338,11 +473,11 @@ const textOf = (n: ReactNode): string =>
 function optionsOf(children: ReactNode, out: ListboxOption<string>[] = []): ListboxOption<string>[] {
   Children.forEach(children, (c) => {
     if (!isValidElement(c)) return;
-    const el = c as ReactElement<{ value?: string | number; children?: ReactNode; disabled?: boolean }>;
+    const el = c as ReactElement<{ value?: string | number; children?: ReactNode; disabled?: boolean; 'data-depth'?: number }>;
     if (el.type === Fragment || el.type === 'optgroup') optionsOf(el.props.children, out);
     else if (el.type === 'option') {
       const label = textOf(el.props.children);
-      out.push({ value: String(el.props.value ?? label), label, text: label });
+      out.push({ value: String(el.props.value ?? label), label, text: label, depth: el.props['data-depth'] });
     }
   });
   return out;

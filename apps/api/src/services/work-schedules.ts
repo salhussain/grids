@@ -3,8 +3,8 @@ import type { z } from 'zod';
 import { badRequest, conflict, notFound } from '../errors.js';
 import { audit, type Actor, type ServiceContext } from './context.js';
 import type { ProjectService } from './projects.js';
-import { insertWork } from './work.js';
-import { isoOrNull } from './util.js';
+import { insertWork, taskFormId, taskTypeOf } from './work.js';
+import { dateOnly, isoOrNull } from './util.js';
 
 type Tx = Parameters<Parameters<ProjectService['cellTx']>[1]>[0];
 type Row = Awaited<ReturnType<typeof dueSchedules>>[number];
@@ -26,7 +26,8 @@ export class WorkScheduleService {
         .selectFrom('work_schedule as s')
         .innerJoin('work_type as t', 't.id', 's.type_id')
         .leftJoin('entity as e', 'e.id', 's.entity_id')
-        .select(['s.id', 's.key', 's.name', 's.title', 's.description', 's.priority', 's.assignee_id', 's.entity_id', 's.entity_type', 's.every_days', 's.meter_attribute', 's.meter_every', 's.lead_days', 's.active', 't.key as type', 'e.name as entity_name'])
+        .leftJoin('form as f', (j) => j.onRef('f.id', '=', 's.form_id').on('f.archived_at', 'is', null))
+        .select(['s.id', 's.key', 's.name', 's.title', 's.description', 's.priority', 's.assignee_id', 's.entity_id', 's.entity_type', 's.every_days', 's.meter_attribute', 's.meter_every', 's.lead_days', 's.ends_on', 's.active', 't.key as type', 'e.name as entity_name', 'f.key as form_key', 'f.name as form_name'])
         .select((eb) => [
           eb.selectFrom('work_schedule_target as g').select((x) => x.fn.countAll<string>().as('n')).whereRef('g.schedule_id', '=', 's.id').as('targets'),
           eb.selectFrom('work_schedule_target as g').select((x) => x.fn.min('g.next_due_at').as('d')).whereRef('g.schedule_id', '=', 's.id').as('next_due'),
@@ -50,6 +51,8 @@ export class WorkScheduleService {
         meterAttribute: r.meter_attribute,
         meterEvery: r.meter_every,
         leadDays: r.lead_days,
+        endsOn: dateOnly(r.ends_on),
+        form: r.form_key ? { key: r.form_key, name: r.form_name! } : null,
         active: r.active,
         targets: Number(r.targets ?? 0),
         nextDueAt: isoOrNull(r.next_due),
@@ -60,8 +63,9 @@ export class WorkScheduleService {
   async save(actor: Actor, tenantId: string, project: string, input: z.output<typeof WorkScheduleInput>, existingKey?: string): Promise<WorkScheduleDto[]> {
     const a = await this.projects.access(actor, tenantId, project, 'manager');
     await this.projects.cellTx(tenantId, async (tx) => {
-      const type = await tx.selectFrom('work_type').select('id').where('project_id', '=', a.project.id).where('key', '=', input.type).executeTakeFirst();
-      if (!type) throw badRequest(`Unknown work type "${input.type}"`);
+      const type = await taskTypeOf(tx, { tenantId, projectId: a.project.id }, input.type);
+      // A form submission task is done by sending a form, so it needs one.
+      if (type.built_in && !input.form) throw badRequest('Pick the form that completes these tasks.');
       if (input.entityId) {
         const e = await tx.selectFrom('entity').select('id').where('id', '=', input.entityId).where((eb) => eb.or([eb('project_id', '=', a.project.id), eb('project_id', 'is', null)])).executeTakeFirst();
         if (!e) throw badRequest('That place or thing is not in this project');
@@ -83,6 +87,8 @@ export class WorkScheduleService {
         meter_attribute: input.meterAttribute,
         meter_every: input.meterEvery,
         lead_days: input.leadDays,
+        ends_on: input.endsOn,
+        form_id: await taskFormId(tx, a.project.id, input.form),
         active: input.active,
       };
       if (!existingKey) {
@@ -139,21 +145,31 @@ export class WorkScheduleService {
       const reading = Number.isFinite(meter) ? meter : null;
       let st = await tx.selectFrom('work_schedule_target').selectAll().where('schedule_id', '=', s.id).where('entity_id', '=', e.id).executeTakeFirst();
       if (!st) {
-        st = { schedule_id: s.id, entity_id: e.id, tenant_id: tenantId, next_due_at: s.every_days ? new Date(now.getTime() + s.every_days * DAY) : null, last_meter: reading, item_id: null };
+        // A thing seen for the first time has its first round now, not a whole round from now.
+        st = { schedule_id: s.id, entity_id: e.id, tenant_id: tenantId, next_due_at: s.every_days ? now : null, last_meter: reading, item_id: null };
         await tx.insertInto('work_schedule_target').values(st).execute();
-        continue;
       }
       if (st.item_id) {
         const item = await tx.selectFrom('work_item as i').innerJoin('work_type as t', 't.id', 'i.type_id').select(['i.resolved_at', 'i.state', 't.states']).where('i.id', '=', st.item_id).executeTakeFirst();
         const done = !item || item.resolved_at || item.states.find((x) => x.key === item.state)?.kind === 'done';
         if (!done) continue;
-        // The next cycle counts from when the work was finished.
-        const from = item?.resolved_at ?? now;
-        st = { ...st, item_id: null, next_due_at: s.every_days ? new Date(from.getTime() + s.every_days * DAY) : null, last_meter: reading ?? st.last_meter };
+        // The next round keeps to the rhythm: counted from when the last was due (as a repeating task is), so finishing
+        // early or late does not shift it. Rounds already past are skipped.
+        let next: Date | null = null;
+        if (s.every_days) {
+          const step = s.every_days * DAY;
+          const from = (st.next_due_at ?? item?.resolved_at ?? now).getTime();
+          const rounds = Math.max(1, Math.floor((now.getTime() - from) / step) + 1);
+          next = new Date(from + rounds * step);
+        }
+        st = { ...st, item_id: null, next_due_at: next, last_meter: reading ?? st.last_meter };
         await tx.updateTable('work_schedule_target').set({ item_id: null, next_due_at: st.next_due_at, last_meter: st.last_meter }).where('schedule_id', '=', s.id).where('entity_id', '=', e.id).execute();
       }
-      const byDate = st.next_due_at && now.getTime() >= st.next_due_at.getTime() - s.lead_days * DAY;
-      const byMeter = s.meter_every && reading !== null && st.last_meter !== null && reading >= st.last_meter + s.meter_every;
+      // Nothing falls due after its last day.
+      const end = dateOnly(s.ends_on);
+      const inTime = (at: Date) => !end || dateOnly(at)! <= end;
+      const byDate = st.next_due_at && inTime(st.next_due_at) && now.getTime() >= st.next_due_at.getTime() - s.lead_days * DAY;
+      const byMeter = s.meter_every && reading !== null && st.last_meter !== null && reading >= st.last_meter + s.meter_every && inTime(now);
       if (!byDate && !byMeter) continue;
       const made = await insertWork(this.ctx, tx, {
         tenantId,
@@ -165,6 +181,7 @@ export class WorkScheduleService {
         assigneeId: s.assignee_id,
         entityId: e.id,
         dueAt: byDate && st.next_due_at ? st.next_due_at : now,
+        formId: s.form_id,
         source: 'schedule',
       });
       await tx.updateTable('work_schedule_target').set({ item_id: made.id }).where('schedule_id', '=', s.id).where('entity_id', '=', e.id).execute();

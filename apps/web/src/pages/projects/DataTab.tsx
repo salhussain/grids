@@ -20,10 +20,10 @@ export function DataTab() {
   return (
     <div className="space-y-6">
       <>
-        <SectionHead title="Data elements" description="Indicators recorded as observations over time (by forms, jobs or the API)." actions={can('manager') ? (
+        <SectionHead title="Indicators" description="Measures recorded as observations over time (by forms, automations or the API)." actions={can('manager') ? (
           <>
-            <Button size="sm" icon={Plus} onClick={() => setEditing('new')}>
-              Add element
+            <Button icon={Plus} onClick={() => setEditing('new')}>
+              Add indicator
             </Button>
           </>
         ) : undefined} />
@@ -32,23 +32,24 @@ export function DataTab() {
           <Loading />
         ) : (
         <Panel flush>
-        <Table head={['Name', 'Key', 'Group', 'Type', 'Aggregation', 'Observations', 'Latest', '']} empty={<Empty icon={Sigma} title="No data elements yet">A data element is one indicator you measure over time, such as malaria cases or stock-out days. Forms, jobs and the API record values against it.</Empty>}>
+        <Table head={['Indicator', 'Type', 'Observations', '']} empty={<Empty icon={Sigma} title="No indicators yet">An indicator is something you measure over time, such as malaria cases or stock-out days. Forms, automations and the API record values against it.</Empty>}>
           {elements.data?.map((e) => (
             <tr key={e.ref} className="border-t border-zinc-100">
-              <Td>
-                <div className="font-medium">{e.name}</div>
-                {e.description && <div className="text-xs text-zinc-500">{e.description}</div>}
+              <Td className="!py-1.5">
+                <div className="font-medium" title={e.description || undefined}>{e.name}</div>
+                <div className="text-xs text-zinc-500">
+                  <span className="font-mono">{e.key}</span> · {e.groupName}
+                </div>
               </Td>
-              <Td className="font-mono text-xs">{e.key}</Td>
-              <Td className="text-xs text-zinc-600">{e.groupName}</Td>
-              <Td>
-                {e.valueType}
-                {e.unit && <span className="text-zinc-500"> ({e.unit})</span>}
+              <Td className="!py-1.5 whitespace-nowrap">
+                {[e.valueType, e.unit, e.aggregation].filter(Boolean).join(' · ')}
+                {e.forms.length > 0 && <span className="text-zinc-500"> · in {e.forms.length} {e.forms.length === 1 ? 'form' : 'forms'}</span>}
               </Td>
-              <Td>{e.aggregation}{e.forms.length > 0 && <div className="text-xs text-zinc-500">in {e.forms.length} {e.forms.length === 1 ? 'form' : 'forms'}</div>}</Td>
-              <Td className="num">{e.observationCount.toLocaleString()}</Td>
-              <Td className="text-xs text-zinc-500">{e.lastAt ? relTime(e.lastAt) : '—'}</Td>
-              <Td>
+              <Td className="!py-1.5 whitespace-nowrap">
+                <span className="num">{e.observationCount.toLocaleString()}</span>
+                {e.lastAt && <span className="text-zinc-500"> · latest {relTime(e.lastAt)}</span>}
+              </Td>
+              <Td className="!py-1.5">
                 {can('manager') && (
                   <span className="flex items-center justify-end">
                     <button type="button" aria-label={`Edit ${e.name}`} title="Edit" onClick={() => setEditing(e)} className="p-1.5 text-zinc-500 hover:bg-zinc-100 hover:text-ink">
@@ -103,7 +104,8 @@ function ElementDialog({ element, taken, groups, onClose }: { element: DataEleme
     <Dialog
       open
       onClose={onClose}
-      title={element ? `Edit ${element.name}` : 'New data element'}
+      wide
+      title={element ? `Edit ${element.name}` : 'New indicator'}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>

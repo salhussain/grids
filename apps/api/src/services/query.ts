@@ -26,6 +26,7 @@ import { badRequest, conflict, notFound } from '../errors.js';
 import { audit, type Actor, type ServiceContext } from './context.js';
 import type { EventBus } from './events.js';
 import type { Aggregated, AggregatePlan } from './datasets.js';
+import { confidentialKeys } from './confidential.js';
 import { canSee, explorerOf, reportingOf, type ProjectService } from './projects.js';
 import { iso, isUniqueViolation } from './util.js';
 import { DEFAULT_THEME, Theme } from '@grids/schema';
@@ -214,6 +215,7 @@ export class QueryService {
       }
       case 'breakdown': {
         if (spec.by === 'attribute' && !spec.attribute) throw badRequest('Choose the attribute to break down by');
+        if (spec.by === 'attribute' && (await confidentialKeys(tx, projectId)).has(spec.attribute!)) throw badRequest('A confidential attribute can’t be shown on a dashboard');
         const labelExpr =
           spec.by === 'parent'
             ? sql`coalesce(p.name, '(none)')`
@@ -270,6 +272,7 @@ export class QueryService {
         return { kind: 'breakdown', rows: kept.map((r) => ({ label: r.label, value: round(r.value) })), freshness: fresh };
       }
       case 'kpi': {
+        if (spec.where && (await confidentialKeys(tx, projectId)).has(spec.where.attribute)) throw badRequest('A confidential attribute can’t be used on a dashboard');
         const one = async (from: Date | null, to: Date | null): Promise<number | null> => {
           if (!spec.element) {
             const r = await sql<{ n: number }>`
@@ -497,7 +500,8 @@ export class QueryService {
             freshness: fresh,
           };
         }
-        const attrCols = (spec.columns ?? []).filter((c) => !['code', 'name', 'parent', 'type', 'updated'].includes(c));
+        const secret = await confidentialKeys(tx, projectId);
+        const attrCols = (spec.columns ?? []).filter((c) => !['code', 'name', 'parent', 'type', 'updated'].includes(c) && !secret.has(c));
         const cols = spec.columns?.length ? spec.columns : ['code', 'name', 'parent'];
         const sortExpr =
           spec.sort === 'code' ? sql`e.code` : spec.sort === 'updated' ? sql`e.updated_at` : spec.sort && attrCols.includes(spec.sort) ? sql`e.attributes -> ${spec.sort}` : sql`e.name`;
@@ -512,7 +516,7 @@ export class QueryService {
           columns: cols,
           rows: rows.rows.map((r) =>
             Object.fromEntries(
-              cols.map((c) => [c, c === 'updated' ? iso(r.updated) : c in r && c !== 'attributes' ? r[c as 'code'] : (r.attributes[c] ?? null)]),
+              cols.map((c) => [c, c === 'updated' ? iso(r.updated) : c in r && c !== 'attributes' ? r[c as 'code'] : secret.has(c) ? null : (r.attributes[c] ?? null)]),
             ),
           ),
           freshness: fresh,

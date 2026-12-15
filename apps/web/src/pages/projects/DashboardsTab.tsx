@@ -175,7 +175,7 @@ export function DashboardsTab() {
     const n = d.widgets.length;
     if (
       await confirmDialog(
-        `Delete the dashboard “${d.name}”?${n ? ` Its ${n} widget${n === 1 ? '' : 's'} are deleted with it.` : ''} The datasets and data elements they show are not affected. This cannot be undone.`,
+        `Delete the dashboard “${d.name}”?${n ? ` Its ${n} widget${n === 1 ? '' : 's'} are deleted with it.` : ''} The datasets and indicators they show are not affected. This cannot be undone.`,
         { confirmLabel: 'Delete dashboard', danger: true },
       )
     )
@@ -201,7 +201,7 @@ export function DashboardsTab() {
           description="Dashboards combine KPIs, charts, maps and tables over this project’s data."
           actions={
             can('manager') ? (
-              <Button size="sm" icon={Plus} onClick={() => setNewOpen(true)}>
+              <Button icon={Plus} onClick={() => setNewOpen(true)}>
                 New dashboard
               </Button>
             ) : undefined
@@ -703,9 +703,9 @@ function WorkFields({
           value={(q.measure as string) ?? 'count'}
           onChange={(v) => setQ({ measure: v })}
           options={opt([
-            ['count', 'Number of items'],
+            ['count', 'Number of tasks'],
             ['avg_first_response_hours', 'Average first response (hours)'],
-            ['avg_resolve_hours', 'Average time to resolve (hours)'],
+            ['avg_resolve_hours', 'Average time to complete (hours)'],
           ])}
         />
       </Field>
@@ -752,7 +752,7 @@ function WorkFields({
           options={opt([
             ['any', 'All'],
             ['open', 'Open'],
-            ['done', 'Resolved'],
+            ['done', 'Completed'],
             ['overdue', 'Overdue'],
             ['breached', 'Past SLA'],
           ])}
@@ -2037,7 +2037,7 @@ function WidgetEditor({
                       icon: Activity,
                     },
                     dataset: { label: 'A dataset', text: 'A saved table or query', icon: Table2 },
-                    work: { label: 'Work items', text: 'Tickets and jobs', icon: ClipboardList },
+                    work: { label: 'Tasks', text: 'What the team has to do', icon: ClipboardList },
                   }}
                 />
                 {q.kind === 'dataset' && !datasets.data?.length && (
@@ -2510,7 +2510,7 @@ function ColumnFiltersEditor({
           {offers.length > 0 && (
             <Listbox
               searchable={offers.length > 6}
-              label="From a dataset parameter"
+              label="From a viewer filter of the dataset"
               value={null}
               align="end"
               trigger={{
@@ -2518,7 +2518,7 @@ function ColumnFiltersEditor({
                   'inline-flex h-8 items-center gap-1.5 border border-zinc-300 bg-snow px-3 text-[13px] font-medium hover:border-zinc-500',
                 children: (
                   <>
-                    <SlidersHorizontal className="size-4" /> From a parameter{' '}
+                    <SlidersHorizontal className="size-4" /> From a viewer filter{' '}
                     <ChevronDown className="size-3.5 text-zinc-500" />
                   </>
                 ),
@@ -2709,7 +2709,7 @@ function FilterForm({
           <div className="space-y-3 border border-zinc-200 bg-zinc-50 p-3 text-xs text-zinc-600">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1 font-medium text-accent-800">
-                <SlidersHorizontal className="size-3" /> From the parameter “{f.param}”
+                <SlidersHorizontal className="size-3" /> From the viewer filter “{f.param}”
               </span>
               <button
                 type="button"

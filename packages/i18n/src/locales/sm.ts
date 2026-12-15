@@ -159,7 +159,7 @@ const sm: Catalog = {
       settings: 'Faatulagaga',
       help: 'Fesoasoani',
       home: 'Amataga',
-      myWork: 'My work',
+      myWork: 'My tasks',
       people: 'Tagata',
       structure: 'Fausaga',
       entityTypes: 'Entity types',

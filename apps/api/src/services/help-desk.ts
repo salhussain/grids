@@ -402,8 +402,8 @@ export class HelpDeskService {
       .leftJoin('user_identity as u', 'u.id', 'm.author_id')
       .select(['m.id', 'm.body', 'm.author_kind', 'm.author_name', 'm.attachments', 'm.created_at', 'm.edited_at', 'u.display_name'])
       .where('m.ticket_id', '=', ticketId)
+      // Includes answers under a comment: those are internal exactly when the comment is.
       .where('m.internal', '=', false)
-      .where('m.parent_id', 'is', null)
       .orderBy('m.created_at')
       .execute();
     const messages: SupportMessageDto[] = rows

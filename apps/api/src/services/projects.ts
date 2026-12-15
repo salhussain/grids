@@ -42,6 +42,7 @@ import {
   ROOT_PARENT,
   attributeProblem,
 } from '@grids/schema';
+import { NOBODY, canSeeValue, hiddenAttributes, maskChanges, withoutHidden } from './confidential.js';
 import type { z } from 'zod';
 import type {
   DataElementInput,
@@ -69,6 +70,7 @@ import { applyOrgTypes } from './org-types.js';
 import { workspacePolicy } from './policy.js';
 import { scopeAnd, within, type Scope } from './scope.js';
 import { iso, isUniqueViolation } from './util.js';
+import { insertBuiltInType } from './work.js';
 
 type Tx = Transaction<CellDB>;
 
@@ -560,6 +562,7 @@ export class ProjectService {
             .values(managers.map((user_id) => ({ ...manager, user_id })))
             .execute();
         await ensureProjectEntity(tx, { tenantId, projectId: id, key, name: input.name });
+        await insertBuiltInType(tx, { tenantId, projectId: id });
         if (input.template !== 'blank')
           await dataCall(() => this.installTemplate(tx, { tenantId, projectId: id, actorId: actor.id, template: input.template }));
         await applyOrgTypes(tx, tenantId, id);
@@ -586,6 +589,8 @@ export class ProjectService {
         })
         .where('id', '=', a.project.id)
         .execute();
+      if (input.color && input.color !== a.project.color)
+        await tx.updateTable('entity_type').set({ color: input.color }).where('project_id', '=', a.project.id).where('color_follows', '=', true).execute();
       if (input.name && input.name !== a.project.name)
         await tx.updateTable('entity').set({ name: input.name }).where('project_id', '=', a.project.id).where('type_id', 'in', tx.selectFrom('entity_type').select('id').where('project_id', '=', a.project.id).where('key', '=', PROJECT_TYPE_KEY)).execute();
       // The built-in permissions follow the project's name unless they were renamed.
@@ -769,9 +774,10 @@ export class ProjectService {
         plural: t.plural,
         icon: t.icon,
         color: t.color,
+        followsProject: t.color_follows,
         geometry: t.geometry,
         marker: Marker.parse(t.marker ?? {}),
-        attributes: t.attributes as AttributeDef[],
+        attributes: (t.attributes as AttributeDef[]).map((d) => (canSeeValue(d, a) ? d : { ...d, hidden: true })),
         parentTypes: t.parent_types,
         maxPerProject: t.max_per_project,
         orgId: t.org_type_id,
@@ -796,7 +802,8 @@ export class ProjectService {
           name: input.name,
           plural: input.plural,
           icon: input.icon,
-          color: input.color,
+          color: input.color ?? a.project.color,
+          color_follows: input.color === null,
           geometry: input.geometry,
           marker: JSON.stringify(input.marker),
           attributes: JSON.stringify(input.attributes),
@@ -902,10 +909,10 @@ export class ProjectService {
     try {
       await this.cellTx(tenantId, async (tx) => {
         if (input.group !== DEFAULT_DATA_GROUP && !(await tx.selectFrom('data_group').select('id').where('project_id', '=', a.project.id).where('key', '=', input.group).executeTakeFirst()))
-          throw badRequest(`Unknown data group "${input.group}"`);
+          throw badRequest(`Unknown indicator group "${input.group}"`);
         if (existingRef) {
           const cur = await tx.selectFrom('data_element').select(['id', 'value_type']).where('project_id', '=', a.project.id).where('ref', '=', existingRef).executeTakeFirst();
-          if (!cur) throw notFound('Data element');
+          if (!cur) throw notFound('Indicator');
           // What a form records into, or what has already been recorded, keeps its key, group and type.
           const forms = (await this.formsUsing(tx, a.project.id)).get(existingRef) ?? [];
           const used = await tx.selectFrom('observation').select('element_id').where('element_id', '=', cur.id).limit(1).executeTakeFirst();
@@ -915,7 +922,7 @@ export class ProjectService {
         } else await tx.insertInto('data_element').values({ id: uuidv7(), tenant_id: tenantId, project_id: a.project.id, ...values }).execute();
       });
     } catch (e) {
-      if (isUniqueViolation(e)) throw conflict('Key taken', `A data element with key "${ref}" already exists.`);
+      if (isUniqueViolation(e)) throw conflict('Key taken', `An indicator with key "${ref}" already exists.`);
       throw e;
     }
     return this.elements(actor, tenantId, project);
@@ -955,11 +962,11 @@ export class ProjectService {
           // The key is part of every indicator's reference, so only the wording can change.
           if (input.key !== existingKey) throw conflict('Locked', 'A group’s key cannot change.');
           const r = await tx.updateTable('data_group').set({ name: input.name, description: input.description }).where('project_id', '=', a.project.id).where('key', '=', existingKey).executeTakeFirst();
-          if (!r.numUpdatedRows) throw notFound('Data group');
+          if (!r.numUpdatedRows) throw notFound('Indicator group');
         } else await tx.insertInto('data_group').values({ id: uuidv7(), tenant_id: tenantId, project_id: a.project.id, key: input.key, name: input.name, description: input.description }).execute();
       });
     } catch (e) {
-      if (isUniqueViolation(e)) throw conflict('Key taken', `A data group with key "${input.key}" already exists.`);
+      if (isUniqueViolation(e)) throw conflict('Key taken', `An indicator group with key "${input.key}" already exists.`);
       throw e;
     }
     return this.dataGroups(actor, tenantId, project);
@@ -1096,7 +1103,8 @@ export class ProjectService {
           .execute(),
         q.select((eb) => eb.fn.countAll<string>().as('n')).executeTakeFirstOrThrow(),
       ]);
-      return { items: items.map((r) => this.toSummary(r as never)), total: Number(total.n), page: query.page, pageSize: query.pageSize };
+      const hidden = await hiddenAttributes(tx, a.project.id, a);
+      return { items: items.map((r) => this.toSummary({ ...r, attributes: withoutHidden(r.attributes as Record<string, unknown>, hidden.get(r.type_key)) } as never)), total: Number(total.n), page: query.page, pageSize: query.pageSize };
     });
   }
 
@@ -1116,6 +1124,7 @@ export class ProjectService {
       const more = rows.length > query.limit;
       const items = rows.slice(0, query.limit);
       const ids = more ? null : (await this.entityBase(tx, a).select('e.id').execute()).map((r) => r.id);
+      const hidden = await hiddenAttributes(tx, a.project.id, a);
       return {
         items: items.map((r) => ({
           id: r.id,
@@ -1123,7 +1132,7 @@ export class ProjectService {
           name: r.name,
           type: r.type_key,
           parentId: r.parent_id,
-          attributes: r.attributes as Record<string, unknown>,
+          attributes: withoutHidden(r.attributes as Record<string, unknown>, hidden.get(r.type_key)),
           point: r.lat !== null && r.lon !== null ? { lat: Number(r.lat), lon: Number(r.lon) } : null,
           shared: r.shared,
           updatedAt: iso(r.updated_at),
@@ -1185,7 +1194,14 @@ export class ProjectService {
         .orderBy('at', 'desc')
         .limit(25)
         .execute();
-      return { r, ancestors: ancestors.rows, latest: latest.rows, rolled: rolled.rows, history };
+      const hidden = (await hiddenAttributes(tx, a.project.id, a)).get(r.type_key);
+      return {
+        r: { ...r, attributes: withoutHidden(r.attributes as Record<string, unknown>, hidden) },
+        ancestors: ancestors.rows,
+        latest: latest.rows,
+        rolled: rolled.rows,
+        history: history.map((h) => ({ ...h, changes: withoutHidden(h.changes as Record<string, unknown>, hidden) })),
+      };
     });
     const actorIds = [...new Set(detail.history.map((h) => h.actor_id).filter((x): x is string => !!x))];
     const names = new Map(
@@ -1220,6 +1236,7 @@ export class ProjectService {
 
   async createEntity(actor: Actor, tenantId: string, project: string, input: z.output<typeof EntityInput>): Promise<EntityDetail> {
     const a = await this.access(actor, tenantId, project, 'manager');
+    let defs: AttributeDef[] = [];
     const res = await dataCall(() =>
       this.cellTx(tenantId, async (tx) => {
         const exists = await tx
@@ -1232,6 +1249,7 @@ export class ProjectService {
           .executeTakeFirst();
         if (exists) throw conflict('Code taken', `Another ${input.typeKey} already has the code "${input.code}".`);
         const type = await entityType(tx, a.project.id, input.typeKey);
+        defs = type.attributes;
         // Attributes left out take their default value.
         const attributes: Record<string, unknown> = { ...input.attributes };
         for (const d of type.attributes) if (d.default !== undefined && (attributes[d.key] === undefined || attributes[d.key] === null || attributes[d.key] === '')) attributes[d.key] = d.default;
@@ -1251,7 +1269,7 @@ export class ProjectService {
     );
     const id = res.ids.get(input.code)!;
     if (input.point) await this.cellTx(tenantId, (tx) => this.setPoint(tx, id, input.point));
-    await audit(this.ctx, actor.id, tenantId, 'entity.created', { project: a.project.key, entity: input.name, type: input.typeKey, changes: changes([['Name', null, input.name], ['Code', null, input.code], ...Object.entries(input.attributes ?? {}).map(([k, v]): [string, unknown, unknown] => [k, null, v])]) });
+    await audit(this.ctx, actor.id, tenantId, 'entity.created', { project: a.project.key, entity: input.name, type: input.typeKey, changes: changes([['Name', null, input.name], ['Code', null, input.code], ...maskChanges(Object.entries(input.attributes ?? {}).map(([k, v]): [string, unknown, unknown] => [k, null, v]), defs)]) });
     return this.entity(actor, tenantId, project, id);
   }
 
@@ -1272,6 +1290,14 @@ export class ProjectService {
     if (missing.length) throw badRequest(`Required: ${missing.map((m) => m.label).join(', ')}`);
     for (const d of defs) {
       const problem = attributeProblem(d, attrs[d.key]);
+      if (problem) throw badRequest(`${d.label}: ${problem}`);
+    }
+  }
+
+  checkChanged(defs: AttributeDef[], was: Record<string, unknown>, next: Record<string, unknown> | undefined) {
+    for (const d of defs) {
+      if (!next || !(d.key in next) || JSON.stringify(next[d.key]) === JSON.stringify(was[d.key])) continue;
+      const problem = attributeProblem(d, next[d.key]);
       if (problem) throw badRequest(`${d.label}: ${problem}`);
     }
   }
@@ -1301,6 +1327,8 @@ export class ProjectService {
           if (dupe) throw conflict('Code taken', `Another entity already has the code "${input.code}".`);
           await tx.updateTable('entity').set({ code: input.code }).where('id', '=', id).execute();
         }
+        const defs = (await entityType(tx, a.project.id, cur.type_key)).attributes;
+        this.checkChanged(defs, (cur.attributes ?? {}) as Record<string, unknown>, input.attributes);
         await fireEvent(tx, { tenantId, projectId: a.project.id, event: 'entity.changed', ref: cur.type_key, actorId: actor.id, detail: { change: 'updated', entity: id } });
         await upsertEntities(tx, {
           tenantId,
@@ -1324,7 +1352,7 @@ export class ProjectService {
         delta = changes([
           ['Name', cur.name, input.name ?? cur.name],
           ['Code', cur.code, input.code ?? cur.code],
-          ...Object.entries(input.attributes ?? {}).map(([k, v]): [string, unknown, unknown] => [k, was[k], v]),
+          ...maskChanges(Object.entries(input.attributes ?? {}).map(([k, v]): [string, unknown, unknown] => [k, was[k], v]), defs),
           ...(input.geometry !== undefined ? ([['Shape', 'Previous', 'Changed']] as [string, unknown, unknown][]) : []),
           ...(input.point !== undefined ? ([['Centre point', 'Previous', input.point ? 'Changed' : null]] as [string, unknown, unknown][]) : []),
         ]);
@@ -1367,7 +1395,8 @@ export class ProjectService {
       if (child) throw conflict('Has children', 'Move or delete the entities under it first.');
       await tx.deleteFrom('entity').where('id', '=', id).execute();
       await fireEvent(tx, { tenantId, projectId: a.project.id, event: 'entity.changed', ref: cur.type_key, actorId: actor.id, detail: { change: 'deleted', code: cur.code } });
-      deleted = { name: cur.name, type: cur.type_key, changes: changes([['Name', cur.name, null], ['Code', cur.code, null], ...Object.entries((cur.attributes ?? {}) as Record<string, unknown>).map(([k, v]): [string, unknown, unknown] => [k, v, null])]) };
+      const defs = (await entityType(tx, a.project.id, cur.type_key)).attributes;
+      deleted = { name: cur.name, type: cur.type_key, changes: changes([['Name', cur.name, null], ['Code', cur.code, null], ...maskChanges(Object.entries((cur.attributes ?? {}) as Record<string, unknown>).map(([k, v]): [string, unknown, unknown] => [k, v, null]), defs)]) };
     });
     await audit(this.ctx, actor.id, tenantId, 'entity.deleted', { project: a.project.key, entity: deleted?.name, type: deleted?.type, changes: deleted?.changes });
   }
@@ -1417,6 +1446,7 @@ export class ProjectService {
         ${query.since && query.element ? sql`and lv.at >= ${query.since}` : sql``}
       limit ${query.limit}
     `.execute(tx);
+    const hidden = await hiddenAttributes(tx, projectId, NOBODY);
     return {
       type: 'FeatureCollection' as const,
       features: rows.rows.map((r) => ({
@@ -1424,7 +1454,7 @@ export class ProjectService {
         id: r.id,
         geometry: JSON.parse(r.geo) as Geometry,
         properties: {
-          ...r.attributes,
+          ...withoutHidden(r.attributes, hidden.get(r.type_key)),
           ...markerProps({ icon: r.icon, marker: r.marker, attributes: r.attributes, point: r.pt }),
           id: r.id,
           code: r.code,

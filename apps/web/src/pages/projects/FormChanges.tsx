@@ -136,7 +136,7 @@ const SETTING_NAMES: Record<string, string> = {
   limits: 'Limits',
   documents: 'Documents',
   documentDraft: 'Document changes waiting',
-  work: 'Work opened for each submission',
+  work: 'Task added for each submission',
   record: 'Submission record',
   publicAccess: 'Public access',
   submissionsPage: 'Submissions page',

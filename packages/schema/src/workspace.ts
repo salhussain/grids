@@ -146,7 +146,7 @@ export const EMAIL_MESSAGES = [
   { key: 'form_invite', group: 'Forms', label: 'Form link', about: 'Sent with a personal link to fill in a form.' },
   { key: 'form_public_verify', group: 'Forms', label: 'Form email check', about: 'The code that confirms an email address before a public form is sent.' },
   { key: 'form_workflow', group: 'Forms', label: 'Form workflow message', about: 'The messages a form’s approval workflow sends.' },
-  { key: 'work_update', group: 'Work', label: 'Work update', about: 'Tells people about work assigned to them or changed.' },
+  { key: 'work_update', group: 'Tasks', label: 'Task update', about: 'Tells people about tasks assigned to them or changed.' },
   { key: 'ticket_created', group: 'Support', label: 'Ticket opened', about: 'Confirms a support request to the person who sent it.' },
   { key: 'ticket_reply', group: 'Support', label: 'Ticket reply', about: 'A reply to a support request.' },
   { key: 'ticket_internal', group: 'Support', label: 'Team notice', about: 'Tells your support team about a ticket.' },

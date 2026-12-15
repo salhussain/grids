@@ -54,7 +54,7 @@ import { FormFillPage, FormGroupsTab, FormsTab } from './pages/projects/FormsTab
 import { FormsHome } from './pages/forms/FormsHome';
 import { FormsNav } from './pages/forms/FormsNav';
 import { FillPage, FormPage } from './pages/forms/InboxPage';
-import { JobsTab } from './pages/projects/JobsTab';
+import { JobsTab, RunsTab } from './pages/projects/JobsTab';
 import { ConnectionsTab, VariablesTab } from './pages/projects/ConnectionsTab';
 import { OverlayGroupsTab, OverlaysTab } from './pages/projects/OverlaysTab';
 import { ProjectLayout } from './pages/projects/ProjectLayout';
@@ -82,10 +82,10 @@ import { PublicFormPage } from './pages/PublicFormPage';
 import { PaymentsPage } from './pages/PaymentsPage';
 import { SupportThreadPage } from './pages/SupportThreadPage';
 import { MyWorkPage } from './pages/MyWorkPage';
+import { WorkTypesTab } from './pages/projects/WorkTypesTab';
 import { WorkTab } from './pages/projects/WorkTab';
 import { ActivityTab } from './pages/projects/ActivityTab';
 import { WorkSchedulesTab } from './pages/projects/WorkSchedulesTab';
-import { WorkTypesTab } from './pages/projects/WorkTypesTab';
 import { OrgPickerPage } from './pages/OrgPickerPage';
 import { PeoplePage } from './pages/PeoplePage';
 import { SecurityPage } from './pages/SecurityPage';
@@ -681,7 +681,7 @@ const projectTree = projectRoute.addChildren([
       ...(typeof s.description === 'string' && s.description ? { description: s.description } : {}),
     }),
   }),
-  createRoute({ getParentRoute: pr, path: '/datasets/$datasetKey/edit', component: DatasetEditor }),
+  createRoute({ getParentRoute: pr, path: '/datasets/$datasetKey/edit', component: DatasetEditor, validateSearch: (s: Record<string, unknown>): { query?: boolean } => (s.query === true ? { query: true } : {}) }),
   createRoute({ getParentRoute: pr, path: '/submissions', component: SubmissionsTab }),
   createRoute({
     getParentRoute: pr,
@@ -717,9 +717,12 @@ const projectTree = projectRoute.addChildren([
     component: FormFillPage,
     validateSearch: (s: Record<string, unknown>) => ({
       entity: typeof s.entity === 'string' ? s.entity : undefined,
+      /** The task this answers. */
+      task: typeof s.task === 'string' ? s.task : undefined,
     }),
   }),
   createRoute({ getParentRoute: pr, path: '/jobs', component: JobsTab }),
+  createRoute({ getParentRoute: pr, path: '/runs', component: RunsTab }),
   createRoute({ getParentRoute: pr, path: '/connections', component: ConnectionsTab }),
   createRoute({ getParentRoute: pr, path: '/variables', component: VariablesTab }),
 ]);

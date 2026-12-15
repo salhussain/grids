@@ -24,8 +24,10 @@ import {
   type TicketLinkInput,
   type TicketLinks,
   type SupportSiteCheck,
+  type SubscriberChoice,
   type TicketStats,
   type TicketSummary,
+  type TicketUrlInput,
   type UpdateTicketInput,
 } from '@grids/schema';
 import { badRequest, forbidden, notFound } from '../errors.js';
@@ -44,6 +46,8 @@ type NewTicket = Required<Pick<CreateTicketInput, 'subject' | 'body'>> & {
   page?: string;
   attachments?: string[];
 };
+
+const CATEGORY_LABEL: Record<TicketSummary['category'], string> = { question: 'Question', bug: 'Bug', billing: 'Billing', feature_request: 'Feature request', account: 'Account', other: 'Other' };
 
 const cleanName = (name: string) => [...name].filter((ch) => ch >= ' ' && ch !== '/' && ch !== '\\').join('').slice(0, 200) || 'file';
 
@@ -88,11 +92,21 @@ export class SupportService {
     const kept = config.stages.map((s) => s.key);
     const used = await this.ctx.db.selectFrom('support_ticket').select('stage').distinct().where('tenant_id', '=', tenantId).where('audience', '=', 'organisation').where('stage', 'is not', null).where('stage', 'not in', kept).execute();
     if (used.length) throw badRequest(`Tickets are still in ${used.map((u) => u.stage).join(', ')}. Move them first, then take that stage away.`);
+    // Teams hold members of this organisation only; someone who has since left is dropped.
+    if (config.teams.length) {
+      const active = new Set((await this.ctx.db.selectFrom('membership').select('user_id').where('tenant_id', '=', tenantId).where('status', '=', 'active').execute()).map((m) => m.user_id));
+      config.teams = config.teams.map((t) => ({ ...t, members: [...new Set(t.members.filter((m) => active.has(m)))] }));
+    }
     await this.ctx.db
       .insertInto('support_desk')
       .values({ tenant_id: tenantId, config: JSON.stringify(config), updated_at: this.ctx.now() })
       .onConflict((oc) => oc.column('tenant_id').doUpdateSet({ config: JSON.stringify(config), updated_at: this.ctx.now() }))
       .execute();
+    // Tickets of a team that was taken away are left with no team.
+    const teams = config.teams.map((t) => t.key);
+    let gone = this.ctx.db.updateTable('support_ticket').set({ team: null }).where('tenant_id', '=', tenantId).where('team', 'is not', null);
+    if (teams.length) gone = gone.where('team', 'not in', teams);
+    await gone.execute();
     await audit(this.ctx, actor.id, tenantId, 'support.desk_saved', { enabled: config.enabled, stages: config.stages.length });
     return config;
   }
@@ -185,7 +199,11 @@ export class SupportService {
     const member = query.tenantId ? await workspacePolicy(this.ctx, actor, query.tenantId) : null;
     if (!member) q = q.where('st.audience', '=', 'platform');
     // The organisation's own tickets are read by its support team, and by the person who raised them.
-    else if (!member.has('support.manage') && !can(actor, 'support.view')) q = q.where((eb) => eb.or([eb('st.audience', '<>', 'organisation'), eb('st.created_by', '=', actor.id)]));
+    else if (!member.has('support.manage') && !can(actor, 'support.view')) {
+      // …and by whoever it is assigned to, and the team it is with.
+      const mine = (await this.deskOf(query.tenantId!)).teams.filter((x) => x.members.includes(actor.id)).map((x) => x.key);
+      q = q.where((eb) => eb.or([eb('st.audience', '<>', 'organisation'), eb('st.created_by', '=', actor.id), eb('st.assignee_id', '=', actor.id), ...(mine.length ? [eb('st.team', 'in', mine)] : [])]));
+    }
     if (query.audience) q = q.where('st.audience', '=', query.audience);
     if (query.tenantId) q = q.where('st.tenant_id', '=', query.tenantId);
     if (query.status === 'active') q = q.where('st.status', 'in', ['open', 'pending']);
@@ -201,6 +219,11 @@ export class SupportService {
     }
     const lab = many(query.label);
     if (lab.length) q = q.where(sql<boolean>`st.labels && ${lab}::text[]`);
+    const team = many(query.team);
+    if (team.length) {
+      const keys = team.filter((x) => x !== 'none');
+      q = q.where((eb) => eb.or([...(keys.length ? [eb('st.team', 'in', keys)] : []), ...(team.includes('none') ? [eb('st.team', 'is', null)] : [])]));
+    }
     const stg = many(query.stage);
     if (stg.length) q = q.where('st.stage', 'in', stg);
     if (query.channel) q = q.where('st.channel', '=', query.channel);
@@ -308,15 +331,18 @@ export class SupportService {
       workspace: 'support.view',
     });
     const own = await workspacePolicy(this.ctx, actor, t.tenant_id);
-    if (t.audience === 'organisation' && (!own || (!own.has('support.manage') && t.created_by !== actor.id))) throw notFound('Ticket');
+    const desk = (await this.desks([t.tenant_id])).get(t.tenant_id)!;
+    // Its assignee and team work it too, without being able to manage the whole help desk.
+    const worksIt = t.audience === 'organisation' && !!own && this.isOnTicket(t, actor.id, desk);
+    if (t.audience === 'organisation' && (!own || (!own.has('support.manage') && t.created_by !== actor.id && !worksIt))) throw notFound('Ticket');
     // Platform staff read the platform's own notes; the organisation's team reads its own.
     const platformView = can(actor, 'support.view') && t.audience === 'platform';
-    const orgView = !!own?.has('support.manage');
-    const desk = (await this.desks([t.tenant_id])).get(t.tenant_id)!;
+    const manages = !!own?.has('support.manage');
+    const orgView = manages || worksIt;
     let mq = this.ctx.db
       .selectFrom('support_message as m')
       .leftJoin('user_identity as u', 'u.id', 'm.author_id')
-      .select(['m.id', 'm.body', 'm.internal', 'm.created_at', 'm.author_kind', 'm.author_name', 'm.attachments', 'm.parent_id', 'm.edited_at', 'm.edits', 'm.resolved_at', 'm.resolved_by', 'u.id as author_id', 'u.display_name', 'u.email'])
+      .select(['m.id', 'm.body', 'm.internal', 'm.created_at', 'm.author_kind', 'm.author_name', 'm.attachments', 'm.parent_id', 'm.edited_at', 'm.edits', 'm.resolved_at', 'm.resolved_by', 'm.reactions', 'u.id as author_id', 'u.display_name', 'u.email'])
       .select((eb) => eb.exists(eb.selectFrom('staff_member as sm').whereRef('sm.user_id', '=', 'u.id')).as('is_staff'))
       .where('m.ticket_id', '=', ticketId)
       .orderBy('m.created_at');
@@ -328,14 +354,38 @@ export class SupportService {
     const resolvers = new Map<string, string>();
     const ids = [...new Set(messages.flatMap((m) => (m.resolved_by ? [m.resolved_by] : [])))];
     if (ids.length) for (const r of await this.ctx.db.selectFrom('user_identity').select(['id', 'display_name', 'email']).where('id', 'in', ids).execute()) resolvers.set(r.id, r.display_name ?? r.email ?? 'Someone');
+    const reacted = [...new Set(messages.flatMap((m) => Object.values(m.reactions as Record<string, string[]>).flat()))];
+    const reactors = new Map<string, string>();
+    if (reacted.length) for (const r of await this.ctx.db.selectFrom('user_identity').select(['id', 'display_name', 'email']).where('id', 'in', reacted).execute()) reactors.set(r.id, r.display_name ?? r.email ?? 'Someone');
+    const followed = new Set(
+      (await this.ctx.db.selectFrom('support_thread_subscription as f').innerJoin('support_message as m', 'm.id', 'f.message_id').select('f.message_id').where('f.user_id', '=', actor.id).where('m.ticket_id', '=', ticketId).execute()).map((r) => r.message_id),
+    );
     // Earlier wordings are the team's to read; the person who asked only sees that it was changed.
     const teamView = platformView || orgView;
-    const links = orgView ? await this.linksOf(ticketId, desk.stages) : { parent: null, subs: [], related: [], blocks: [], blockedBy: [] };
+    // Links name other tickets, which only a manager is sure to be able to open.
+    const links = manages ? await this.linksOf(ticketId, desk.stages) : { parent: null, subs: [], related: [], blocks: [], blockedBy: [], duplicateOf: null, duplicates: [] };
+    const urls = orgView ? await this.ctx.db.selectFrom('support_ticket_url').select(['id', 'url', 'title', 'created_at']).where('ticket_id', '=', ticketId).orderBy('created_at').execute() : [];
+    const subscribed = !!(await this.ctx.db.selectFrom('support_subscription').select('user_id').where('user_id', '=', actor.id).where('ticket_id', '=', ticketId).executeTakeFirst());
+    const subscribers = orgView
+      ? await this.ctx.db
+          .selectFrom('support_subscription as s')
+          .innerJoin('user_identity as u', 'u.id', 's.user_id')
+          .select(['u.id', 'u.display_name', 'u.email'])
+          .where('s.ticket_id', '=', ticketId)
+          .orderBy('s.created_at')
+          .execute()
+      : [];
+    const reminder = await this.ctx.db.selectFrom('support_reminder').select('remind_at').where('user_id', '=', actor.id).where('ticket_id', '=', ticketId).executeTakeFirst();
     return {
       ...toSummary(t, desk.stages),
       favorite: (await this.starred(actor, [ticketId])).has(ticketId),
       visitorTyping: orgView ? visitorTyping(ticketId) : null,
+      onTeam: orgView,
       links,
+      urls: urls.map((u) => ({ id: u.id, url: u.url, title: u.title, createdAt: iso(u.created_at) })),
+      subscribed,
+      subscribers: subscribers.map((u) => ({ id: u.id, name: u.display_name ?? u.email ?? 'Someone' })),
+      remindAt: reminder ? iso(reminder.remind_at) : null,
       // "… has joined the chat" is a note for the person in the chat window; the team already sees who was assigned.
       messages: messages.filter((m) => !(m.author_kind === 'system' && /has joined the chat$/.test(m.body))).map(
         (m): TicketMessage => ({
@@ -350,6 +400,8 @@ export class SupportService {
           edits: teamView ? ((m.edits as { body: string; at: string; by: string }[]) ?? []) : [],
           resolvedAt: m.resolved_at ? iso(m.resolved_at) : null,
           resolvedBy: m.resolved_by ? (resolvers.get(m.resolved_by) ?? null) : null,
+          reactions: Object.entries(m.reactions as Record<string, string[]>).map(([emoji, who]) => ({ emoji, names: who.map((id) => reactors.get(id) ?? 'Someone'), mine: who.includes(actor.id) })),
+          following: followed.has(m.id),
           createdAt: iso(m.created_at),
         }),
       ),
@@ -461,21 +513,25 @@ Open in console: ${this.ctx.consoleUrl}/support/${id}`,
       staff: 'support.reply',
       workspace: 'support.create',
     });
-    if (t.audience === 'organisation' && (!policy || (!policy.has('support.manage') && t.created_by !== actor.id))) throw notFound('Ticket');
+    const worksIt = t.audience === 'organisation' && !!policy && this.isOnTicket(t, actor.id, (await this.desks([t.tenant_id])).get(t.tenant_id)!);
+    if (t.audience === 'organisation' && (!policy || (!policy.has('support.manage') && t.created_by !== actor.id && !worksIt))) throw notFound('Ticket');
     if (!input.body.trim() && !input.attachments.length) throw badRequest('Write a message or attach a file.');
     // Who is writing: the Grids team on a ticket sent to them, the organisation's team on its own tickets, or the person who asked.
     const onPlatform = can(actor, 'support.reply') && t.audience === 'platform';
     // Someone on the organisation's support team can always write a note, even on a ticket they raised themselves.
-    const onTeam = !onPlatform && !!policy?.has('support.manage');
+    const onTeam = !onPlatform && (!!policy?.has('support.manage') || worksIt);
     const orgTeam = onTeam && (t.created_by !== actor.id || input.internal);
     const kind = onPlatform ? 'platform' : orgTeam ? 'staff' : 'requester';
     if (input.internal && !onPlatform && !(onTeam && t.audience === 'organisation')) throw forbidden('Only the team can add internal notes.');
-    // An answer in a thread goes under a team note (never under what the person can read).
-    let thread: { id: string } | null = null;
+    // An answer in a thread is as private as the comment it answers: never a public answer under a note, or the reverse.
+    let thread: { id: string; internal: boolean } | null = null;
     if (input.parentId) {
-      if (!input.internal) throw badRequest('Threads are for the team’s own notes.');
-      thread = (await this.ctx.db.selectFrom('support_message').select('id').where('id', '=', input.parentId).where('ticket_id', '=', ticketId).where('internal', '=', true).where('parent_id', 'is', null).executeTakeFirst()) ?? null;
-      if (!thread) throw notFound('Note');
+      thread = (await this.ctx.db.selectFrom('support_message').select(['id', 'internal']).where('id', '=', input.parentId).where('ticket_id', '=', ticketId).where('parent_id', 'is', null).where('author_kind', 'is distinct from', 'system').executeTakeFirst()) ?? null;
+      // Someone outside the team is not told that a note exists.
+      if (!thread || (thread.internal && !onTeam && !onPlatform)) throw notFound('Comment');
+      if (thread.internal && !input.internal) throw badRequest('An answer to an internal note stays internal.');
+      // A private aside under something the person can read would look like part of their conversation.
+      if (!thread.internal && input.internal) throw notFound('Note');
     }
     const desk = (await this.desks([t.tenant_id])).get(t.tenant_id)!;
     const current = stageOf(desk.stages, t);
@@ -511,11 +567,14 @@ Open in console: ${this.ctx.consoleUrl}/support/${id}`,
         .execute();
     });
     await audit(this.ctx, actor.id, t.tenant_id, input.internal ? 'ticket.note_added' : 'ticket.replied', { ticket: `#${t.number}` });
+    if (t.audience === 'organisation') await this.notifySubscribers(t, actor.id, `${actor.email ?? 'Someone'} ${input.internal ? 'added a note' : 'replied'}:\n\n${input.body}`);
+    if (thread && t.audience === 'organisation') await this.notifyThread(t, thread.id, input.internal, actor, input.body);
 
     if (!input.internal && t.audience === 'organisation') {
       const link = `${this.ctx.workspaceUrl}/o/${t.tenant_id}/support/${ticketId}`;
       if (kind === 'staff') await this.tellRequester(t, input.body, input.attachments.length > 0);
-      else await this.notifyHandlers(t.tenant_id, `Re: [#${t.number}] ${t.subject}`, `${t.channel === 'help' ? (t.requester_name ?? 'The requester') : (actor.email ?? 'Someone')} replied:\n\n${input.body}\n\n${link}`, actor.id, t.assignee_id);
+      // An assignee who follows the ticket has just had this reply.
+      else if (!t.assignee_id || !(await this.ctx.db.selectFrom('support_subscription').select('user_id').where('ticket_id', '=', ticketId).where('user_id', '=', t.assignee_id).executeTakeFirst())) await this.notifyHandlers(t.tenant_id, `Re: [#${t.number}] ${t.subject}`, `${t.channel === 'help' ? (t.requester_name ?? 'The requester') : (actor.email ?? 'Someone')} replied:\n\n${input.body}\n\n${link}`, actor.id, t.assignee_id);
     } else if (!input.internal) {
       const to = onPlatform ? t.creator_email : (t.assignee_email ?? this.ctx.supportEmail);
       if (to)
@@ -549,14 +608,47 @@ ${onPlatform ? `Reply in your workspace: ${this.ctx.workspaceUrl}/o/${t.tenant_i
     return this.get(actor, ticketId);
   }
 
-  /** Settles a thread of team notes, or opens it again. */
+  /** A comment this person can read, on a ticket they can open. */
+  private async readable(actor: Actor, ticketId: string, messageId: string): Promise<TicketMessage> {
+    const m = (await this.get(actor, ticketId)).messages.find((x) => x.id === messageId);
+    if (!m || m.kind === 'system') throw notFound('Comment');
+    return m;
+  }
+
+  /** Puts your reaction on a comment, or takes it off. */
+  async react(actor: Actor, ticketId: string, messageId: string, emoji: string, on: boolean): Promise<TicketDetail> {
+    await this.readable(actor, ticketId, messageId);
+    await this.ctx.db.transaction().execute(async (tx) => {
+      // Locked, so two people reacting at once do not lose one another's.
+      const row = await tx.selectFrom('support_message').select('reactions').where('id', '=', messageId).forUpdate().executeTakeFirstOrThrow();
+      const all = { ...(row.reactions as Record<string, string[]>) };
+      const who = (all[emoji] ?? []).filter((id) => id !== actor.id);
+      if (on && !all[emoji] && Object.keys(all).length >= 40) throw badRequest('That comment has as many different reactions as it can take');
+      if (on) who.push(actor.id);
+      if (who.length) all[emoji] = who;
+      else delete all[emoji];
+      await tx.updateTable('support_message').set({ reactions: JSON.stringify(all) }).where('id', '=', messageId).execute();
+    });
+    return this.get(actor, ticketId);
+  }
+
+  /** Follows one thread (answers under the comment arrive by email), or stops. */
+  async followThread(actor: Actor, ticketId: string, messageId: string, subscribed: boolean): Promise<TicketDetail> {
+    const m = await this.readable(actor, ticketId, messageId);
+    if (m.parentId) throw badRequest('Follow the comment that starts the thread');
+    if (subscribed) await this.ctx.db.insertInto('support_thread_subscription').values({ user_id: actor.id, message_id: messageId }).onConflict((oc) => oc.doNothing()).execute();
+    else await this.ctx.db.deleteFrom('support_thread_subscription').where('user_id', '=', actor.id).where('message_id', '=', messageId).execute();
+    return this.get(actor, ticketId);
+  }
+
+  /** Settles a thread, or opens it again. */
   async resolveThread(actor: Actor, ticketId: string, messageId: string, resolved: boolean): Promise<TicketDetail> {
-    const t = await this.ctx.db.selectFrom('support_ticket').select(['tenant_id', 'audience']).where('id', '=', ticketId).executeTakeFirst();
+    const t = await this.ctx.db.selectFrom('support_ticket').select(['tenant_id', 'audience', 'assignee_id', 'team']).where('id', '=', ticketId).executeTakeFirst();
     if (!t) throw notFound('Ticket');
-    const team = can(actor, 'support.reply') && t.audience === 'platform' ? true : !!(await workspacePolicy(this.ctx, actor, t.tenant_id))?.has('support.manage');
+    const team = can(actor, 'support.reply') && t.audience === 'platform' ? true : await this.mayWork(t, actor.id);
     if (!team) throw forbidden('Only the team can settle a thread.');
-    const m = await this.ctx.db.selectFrom('support_message').select(['id']).where('id', '=', messageId).where('ticket_id', '=', ticketId).where('internal', '=', true).where('parent_id', 'is', null).executeTakeFirst();
-    if (!m) throw notFound('Note');
+    const m = await this.ctx.db.selectFrom('support_message').select(['id']).where('id', '=', messageId).where('ticket_id', '=', ticketId).where('parent_id', 'is', null).where('author_kind', 'is distinct from', 'system').executeTakeFirst();
+    if (!m) throw notFound('Comment');
     await this.ctx.db.updateTable('support_message').set(resolved ? { resolved_at: this.ctx.now(), resolved_by: actor.id } : { resolved_at: null, resolved_by: null }).where('id', '=', messageId).execute();
     return this.get(actor, ticketId);
   }
@@ -652,6 +744,14 @@ ${onPlatform ? `Reply in your workspace: ${this.ctx.workspaceUrl}/o/${t.tenant_i
       // In a chat, the person sees who has picked it up.
       if (input.assigneeId && t.channel === 'help') notes.push({ body: `${assigneeName} has joined the chat`, internal: false });
     }
+    let teamMembers: string[] = [];
+    if (input.team !== undefined && input.team !== t.team) {
+      const team = desk.teams.find((x) => x.key === input.team);
+      if (input.team && !team) throw badRequest('That team is not one of this organisation’s teams');
+      set.team = input.team;
+      teamMembers = team?.members ?? [];
+      notes.push({ body: team ? `Team set to ${team.label}` : 'Team removed', internal: true });
+    }
     if (input.labels) {
       const known = new Map(desk.labels.map((l) => [l.key, l.label]));
       const bad = input.labels.filter((k) => !known.has(k));
@@ -662,6 +762,14 @@ ${onPlatform ? `Reply in your workspace: ${this.ctx.workspaceUrl}/o/${t.tenant_i
         notes.push({ body: next.length ? `Labels: ${next.map((k) => known.get(k)).join(', ')}` : 'Labels cleared', internal: true });
       }
     }
+    if (input.category && input.category !== t.category) {
+      set.category = input.category;
+      notes.push({ body: `Converted to ${CATEGORY_LABEL[input.category].toLowerCase()}`, internal: true });
+    }
+    if (input.dueDate !== undefined && input.dueDate !== t.due_on) {
+      set.due_date = input.dueDate;
+      notes.push({ body: input.dueDate ? `Due date set to ${input.dueDate}` : 'Due date removed', internal: true });
+    }
     if (Object.keys(set).length) {
       await this.ctx.db.transaction().execute(async (tx) => {
         await tx.updateTable('support_ticket').set({ ...set, updated_at: now } as never).where('id', '=', ticketId).execute();
@@ -669,7 +777,16 @@ ${onPlatform ? `Reply in your workspace: ${this.ctx.workspaceUrl}/o/${t.tenant_i
       });
       await audit(this.ctx, actor.id, tenantId, 'ticket.updated', { ticket: `#${t.number}`, ...input });
       if (to?.kind === 'done' && to.key !== current.key && t.channel === 'help') await this.tellRequester(t, `This request is now ${to.label.toLowerCase()}. If it is not sorted, reply and it will be opened again.`, false);
+      await this.notifySubscribers(t, actor.id, notes.map((n) => n.body).filter((b) => !/has joined the chat$/.test(b)).join('\n'));
+      // Whoever is given a ticket follows it from then on (they can unsubscribe). Added after the change is mailed, so
+      // they get the one "assigned this to you" message and not the change as well.
+      if (set.assignee_id) await this.ctx.db.insertInto('support_subscription').values({ user_id: String(set.assignee_id), ticket_id: ticketId }).onConflict((oc) => oc.doNothing()).execute();
       if (set.assignee_id && set.assignee_id !== actor.id) await this.notifyHandlers(tenantId, `[#${t.number}] ${t.subject}`, `${actor.email ?? 'Someone'} assigned this to you.\n\n${this.ctx.workspaceUrl}/o/${tenantId}/support/${ticketId}`, null, String(set.assignee_id));
+      // With nobody assigned yet, the team it was given to hears about it.
+      const assigned = input.assigneeId !== undefined ? input.assigneeId : t.assignee_id;
+      if (!assigned)
+        for (const member of teamMembers.filter((m) => m !== actor.id))
+          await this.notifyHandlers(tenantId, `[#${t.number}] ${t.subject}`, `${actor.email ?? 'Someone'} gave this to your team.\n\n${this.ctx.workspaceUrl}/o/${tenantId}/support/${ticketId}`, null, member);
     }
     return this.get(actor, ticketId);
   }
@@ -681,16 +798,19 @@ ${onPlatform ? `Reply in your workspace: ${this.ctx.workspaceUrl}/o/${t.tenant_i
     const rows = await this.ctx.db
       .selectFrom('support_ticket_link as l')
       .innerJoin('support_ticket as o', (j) => j.on((eb) => eb('o.id', '=', eb.case().when('l.source_id', '=', ticketId).then(eb.ref('l.target_id')).else(eb.ref('l.source_id')).end())))
-      .select(['l.id as link_id', 'l.kind', 'l.source_id', 'o.id', 'o.number', 'o.subject', 'o.priority', 'o.status', 'o.stage', 'o.audience'])
+      .leftJoin('user_identity as a', 'a.id', 'o.assignee_id')
+      .select(['l.id as link_id', 'l.kind', 'l.source_id', 'o.id', 'o.number', 'o.subject', 'o.priority', 'o.status', 'o.stage', 'o.audience', 'a.display_name as assignee_name', 'a.email as assignee_email'])
+      .select(sql<string | null>`to_char(o.due_date, 'YYYY-MM-DD')`.as('due_on'))
       .where((eb) => eb.or([eb('l.source_id', '=', ticketId), eb('l.target_id', '=', ticketId)]))
       .orderBy('o.number')
       .execute();
-    const out: TicketLinks = { parent: null, subs: [], related: [], blocks: [], blockedBy: [] };
+    const out: TicketLinks = { parent: null, subs: [], related: [], blocks: [], blockedBy: [], duplicateOf: null, duplicates: [] };
     for (const r of rows) {
       const mine = r.source_id === ticketId;
-      const t: LinkedTicket = { linkId: r.link_id, id: r.id, number: r.number, subject: r.subject, priority: r.priority, stage: stageOf(stages, { stage: r.stage, status: r.status }) };
+      const t: LinkedTicket = { linkId: r.link_id, id: r.id, number: r.number, subject: r.subject, priority: r.priority, stage: stageOf(stages, { stage: r.stage, status: r.status }), assignee: r.assignee_name ?? r.assignee_email, dueDate: r.due_on };
       if (r.kind === 'related') out.related.push(t);
       else if (r.kind === 'parent') (mine ? out.subs.push(t) : (out.parent = t));
+      else if (r.kind === 'duplicate') (mine ? (out.duplicateOf = t) : out.duplicates.push(t));
       else (mine ? out.blocks : out.blockedBy).push(t);
     }
     return out;
@@ -785,12 +905,14 @@ ${onPlatform ? `Reply in your workspace: ${this.ctx.workspaceUrl}/o/${t.tenant_i
     if (!me || !other) throw notFound('Ticket');
     if (me.audience !== 'organisation' || other.audience !== 'organisation') throw badRequest('Only the organisation’s own tickets can be linked');
     // The link as stored: source → target.
-    const [kind, source, target] = ((): ['parent' | 'blocks' | 'related', string, string] => {
+    const [kind, source, target] = ((): ['parent' | 'blocks' | 'related' | 'duplicate', string, string] => {
       switch (input.kind) {
         case 'parent': return ['parent', other.id, me.id];
         case 'sub': return ['parent', me.id, other.id];
         case 'blocks': return ['blocks', me.id, other.id];
         case 'blocked_by': return ['blocks', other.id, me.id];
+        case 'duplicate_of': return ['duplicate', me.id, other.id];
+        case 'duplicate': return ['duplicate', other.id, me.id];
         default: return ['related', me.id, other.id];
       }
     })();
@@ -804,7 +926,12 @@ ${onPlatform ? `Reply in your workspace: ${this.ctx.workspaceUrl}/o/${t.tenant_i
         at = (await this.ctx.db.selectFrom('support_ticket_link').select('source_id').where('kind', '=', 'parent').where('target_id', '=', at).executeTakeFirst())?.source_id ?? null;
       }
     }
-    const words = { parent: ['Parent set to', 'Added sub-issue'], blocks: ['Now blocks', 'Now blocked by'], related: ['Related to', 'Related to'] } as const;
+    if (kind === 'duplicate') {
+      const num = (id: string) => (id === me.id ? me.number : other.number);
+      if (await this.ctx.db.selectFrom('support_ticket_link').select('id').where('kind', '=', 'duplicate').where('source_id', '=', source).executeTakeFirst()) throw badRequest(`#${num(source)} is already marked as a duplicate`);
+      if (await this.ctx.db.selectFrom('support_ticket_link').select('id').where('kind', '=', 'duplicate').where('source_id', '=', target).where('target_id', '=', source).executeTakeFirst()) throw badRequest('Two tickets cannot be duplicates of each other');
+    }
+    const words = { parent: ['Parent set to', 'Added sub-issue'], blocks: ['Now blocks', 'Now blocked by'], related: ['Related to', 'Related to'], duplicate: ['Marked as a duplicate of', 'Duplicated by'] } as const;
     const [forSource, forTarget] = words[kind];
     const num = (id: string) => (id === me.id ? me.number : other.number);
     await this.ctx.db.transaction().execute(async (tx) => {
@@ -817,6 +944,12 @@ ${onPlatform ? `Reply in your workspace: ${this.ctx.workspaceUrl}/o/${t.tenant_i
         ])
         .execute();
     });
+    // A duplicate is finished: the work goes on in the original.
+    if (kind === 'duplicate') {
+      const dup = await this.ctx.db.selectFrom('support_ticket').select(['stage', 'status']).where('id', '=', source).executeTakeFirst();
+      const stages = (await this.desks([tenantId])).get(tenantId)!.stages;
+      if (dup && stageOf(stages, dup).kind !== 'done') await this.orgUpdate(actor, tenantId, source, { status: 'closed' });
+    }
     return this.get(actor, ticketId);
   }
 
@@ -830,8 +963,8 @@ ${onPlatform ? `Reply in your workspace: ${this.ctx.workspaceUrl}/o/${t.tenant_i
       await tx
         .insertInto('support_message')
         .values([
-          { id: uuidv7(), ticket_id: l.source_id, author_id: actor.id, author_kind: 'system', body: `Removed the ${l.kind === 'parent' ? 'sub-issue' : l.kind === 'blocks' ? 'blocking' : 'related'} link to #${nums.get(l.target_id)}`, internal: true },
-          { id: uuidv7(), ticket_id: l.target_id, author_id: actor.id, author_kind: 'system', body: `Removed the ${l.kind === 'parent' ? 'parent' : l.kind === 'blocks' ? 'blocking' : 'related'} link to #${nums.get(l.source_id)}`, internal: true },
+          { id: uuidv7(), ticket_id: l.source_id, author_id: actor.id, author_kind: 'system', body: l.kind === 'duplicate' ? `No longer a duplicate of #${nums.get(l.target_id)}` : `Removed the ${l.kind === 'parent' ? 'sub-issue' : l.kind === 'blocks' ? 'blocking' : 'related'} link to #${nums.get(l.target_id)}`, internal: true },
+          { id: uuidv7(), ticket_id: l.target_id, author_id: actor.id, author_kind: 'system', body: l.kind === 'duplicate' ? `#${nums.get(l.source_id)} is no longer a duplicate of this` : `Removed the ${l.kind === 'parent' ? 'parent' : l.kind === 'blocks' ? 'blocking' : 'related'} link to #${nums.get(l.source_id)}`, internal: true },
         ])
         .execute();
     });
@@ -864,6 +997,185 @@ ${onPlatform ? `Reply in your workspace: ${this.ctx.workspaceUrl}/o/${t.tenant_i
     return this.get(actor, ticketId);
   }
 
+  // ---------------------------------------------------------------- Linear's other ticket actions
+
+  /** Tells the people following a ticket what changed (never the one who changed it). */
+  private async notifySubscribers(t: Pick<SummaryRow, 'id' | 'number' | 'subject' | 'tenant_id' | 'created_by'>, exceptUserId: string | null, what: string) {
+    if (!what.trim()) return;
+    let q = this.ctx.db.selectFrom('support_subscription as s').innerJoin('user_identity as u', 'u.id', 's.user_id').select(['u.id', 'u.email']).where('s.ticket_id', '=', t.id);
+    if (exceptUserId) q = q.where('s.user_id', '<>', exceptUserId);
+    const link = `${this.ctx.workspaceUrl}/o/${t.tenant_id}/support/${t.id}`;
+    // Read again: this change may itself have moved the ticket to someone else.
+    const held = await this.ctx.db.selectFrom('support_ticket').select(['assignee_id', 'team']).where('id', '=', t.id).executeTakeFirst();
+    if (!held) return;
+    for (const r of await q.execute())
+      // The email quotes the team's notes, so it goes only to someone who can still open the ticket (or is Grids staff).
+      if (r.email && ((await this.mayOpen({ ...held, tenant_id: t.tenant_id, created_by: t.created_by }, r.id)) || (await this.isStaff(r.id)))) await this.ctx.email.send('ticket_internal', t.tenant_id, { to: r.email, subject: `[#${t.number}] ${t.subject}`, text: `${what}\n\nYou follow this ticket. Open it to stop: ${link}` }).catch(() => undefined);
+  }
+
+  /** Tells those who follow one thread about an answer in it. Whoever follows the whole ticket has had it already. */
+  private async notifyThread(t: Pick<SummaryRow, 'id' | 'number' | 'subject' | 'tenant_id' | 'created_by'>, messageId: string, internal: boolean, actor: Actor, body: string) {
+    if (!body.trim()) return;
+    const followers = await this.ctx.db
+      .selectFrom('support_thread_subscription as f')
+      .innerJoin('user_identity as u', 'u.id', 'f.user_id')
+      .select(['u.id', 'u.email'])
+      .where('f.message_id', '=', messageId)
+      .where('f.user_id', '<>', actor.id)
+      .where((eb) => eb.not(eb.exists(eb.selectFrom('support_subscription as s').select('s.user_id').where('s.ticket_id', '=', t.id).whereRef('s.user_id', '=', 'f.user_id'))))
+      .execute();
+    if (!followers.length) return;
+    const held = await this.ctx.db.selectFrom('support_ticket').select(['assignee_id', 'team']).where('id', '=', t.id).executeTakeFirst();
+    if (!held) return;
+    const link = `${this.ctx.workspaceUrl}/o/${t.tenant_id}/support/${t.id}#comment-${messageId}`;
+    const ticket = { ...held, tenant_id: t.tenant_id, created_by: t.created_by };
+    for (const r of followers) {
+      // A note goes only to the team; a public answer to anyone who can still open the ticket.
+      const may = (internal ? await this.mayWork(ticket, r.id) : await this.mayOpen(ticket, r.id)) || (await this.isStaff(r.id));
+      if (r.email && may) await this.ctx.email.send('ticket_internal', t.tenant_id, { to: r.email, subject: `[#${t.number}] ${t.subject}`, text: `${actor.email ?? 'Someone'} replied in a thread you follow:\n\n${body}\n\n${link}` }).catch(() => undefined);
+    }
+  }
+
+  /** The organisation's own ticket, for its support team to change. */
+  private async ownTicket(actor: Actor, tenantId: string, ticketId: string) {
+    await requireTenantAccess(this.ctx, actor, tenantId, { staff: 'support.triage', workspace: 'support.manage' });
+    const t = await this.summaryQuery().where('st.id', '=', ticketId).where('st.tenant_id', '=', tenantId).executeTakeFirst();
+    if (!t) throw notFound('Ticket');
+    if (t.audience !== 'organisation') throw forbidden('The platform team manages escalated tickets.');
+    return t;
+  }
+
+  /** Points a ticket at something outside the help desk: a document, a spreadsheet, a pull request. */
+  async addUrl(actor: Actor, tenantId: string, ticketId: string, input: TicketUrlInput): Promise<TicketDetail> {
+    const t = await this.ownTicket(actor, tenantId, ticketId);
+    const count = await this.ctx.db.selectFrom('support_ticket_url').select((eb) => eb.fn.countAll<string>().as('n')).where('ticket_id', '=', ticketId).executeTakeFirstOrThrow();
+    if (Number(count.n) >= 50) throw badRequest('A ticket can have up to 50 links');
+    const title = input.title?.trim() || null;
+    await this.ctx.db.transaction().execute(async (tx) => {
+      await tx.insertInto('support_ticket_url').values({ id: uuidv7(), tenant_id: tenantId, ticket_id: ticketId, url: input.url, title, created_by: actor.id }).execute();
+      await tx.insertInto('support_message').values({ id: uuidv7(), ticket_id: ticketId, author_id: actor.id, author_kind: 'system', body: `Added a link: ${title ?? input.url}`, internal: true }).execute();
+    });
+    await audit(this.ctx, actor.id, tenantId, 'ticket.link_added', { ticket: `#${t.number}`, url: input.url });
+    return this.get(actor, ticketId);
+  }
+
+  async removeUrl(actor: Actor, tenantId: string, ticketId: string, urlId: string): Promise<TicketDetail> {
+    await this.ownTicket(actor, tenantId, ticketId);
+    const u = await this.ctx.db.deleteFrom('support_ticket_url').where('id', '=', urlId).where('ticket_id', '=', ticketId).returning(['url', 'title']).executeTakeFirst();
+    if (!u) throw notFound('Link');
+    await this.ctx.db.insertInto('support_message').values({ id: uuidv7(), ticket_id: ticketId, author_id: actor.id, author_kind: 'system', body: `Removed a link: ${u.title ?? u.url}`, internal: true }).execute();
+    return this.get(actor, ticketId);
+  }
+
+  /** Follows a ticket (replies, notes and changes arrive by email), or stops. */
+  async setSubscribed(actor: Actor, ticketId: string, subscribed: boolean): Promise<TicketDetail> {
+    await this.get(actor, ticketId); // only what they may read
+    if (subscribed) await this.ctx.db.insertInto('support_subscription').values({ user_id: actor.id, ticket_id: ticketId }).onConflict((oc) => oc.doNothing()).execute();
+    else await this.ctx.db.deleteFrom('support_subscription').where('user_id', '=', actor.id).where('ticket_id', '=', ticketId).execute();
+    return this.get(actor, ticketId);
+  }
+
+  private async isStaff(userId: string): Promise<boolean> {
+    return !!(await this.ctx.db.selectFrom('staff_member').select('user_id').where('user_id', '=', userId).executeTakeFirst());
+  }
+
+  /** Whether a ticket is this person's to work: assigned to them, or to a team they are in. */
+  private isOnTicket(t: { assignee_id: string | null; team: string | null }, userId: string, desk: HelpDeskConfig): boolean {
+    return t.assignee_id === userId || !!desk.teams.find((x) => x.key === t.team)?.members.includes(userId);
+  }
+
+  /** A support manager of the organisation, or someone the ticket is assigned to (themselves or their team). */
+  private async mayWork(t: { tenant_id: string; assignee_id: string | null; team: string | null }, userId: string): Promise<boolean> {
+    const policy = await workspacePolicy(this.ctx, { id: userId } as Actor, t.tenant_id);
+    return !!policy && (policy.has('support.manage') || this.isOnTicket(t, userId, await this.deskOf(t.tenant_id)));
+  }
+
+  /** Whether a member may open one of the organisation's tickets: those who may work it, and whoever raised it. */
+  private async mayOpen(t: { tenant_id: string; assignee_id: string | null; team: string | null; created_by: string | null }, userId: string): Promise<boolean> {
+    if (await this.mayWork(t, userId)) return true;
+    return userId === t.created_by && !!(await workspacePolicy(this.ctx, { id: userId } as Actor, t.tenant_id));
+  }
+
+  /** Who could be made to follow a ticket. */
+  async subscriberChoices(actor: Actor, tenantId: string, ticketId: string): Promise<SubscriberChoice[]> {
+    const t = await this.ownTicket(actor, tenantId, ticketId);
+    const people = await this.handlers(actor, tenantId);
+    return Promise.all(people.map(async (p) => ({ id: p.id, name: p.name, canView: await this.mayOpen(t, p.id) })));
+  }
+
+  /** The team adding or removing someone else as a follower. */
+  async setSubscriber(actor: Actor, tenantId: string, ticketId: string, userId: string, subscribed: boolean): Promise<TicketDetail> {
+    const t = await this.ownTicket(actor, tenantId, ticketId);
+    if (subscribed) {
+      // A follower is emailed replies and the team's notes, so only someone who can open the ticket.
+      if (!(await this.mayOpen(t, userId))) throw badRequest('That person cannot open this ticket, so they cannot follow it');
+      await this.ctx.db.insertInto('support_subscription').values({ user_id: userId, ticket_id: ticketId }).onConflict((oc) => oc.doNothing()).execute();
+    } else await this.ctx.db.deleteFrom('support_subscription').where('user_id', '=', userId).where('ticket_id', '=', ticketId).execute();
+    return this.get(actor, ticketId);
+  }
+
+  /** Brings a ticket back to the caller at a set time, by email; `null` takes the reminder off. */
+  async setReminder(actor: Actor, ticketId: string, remindAt: string | null): Promise<TicketDetail> {
+    await this.get(actor, ticketId);
+    if (remindAt === null) await this.ctx.db.deleteFrom('support_reminder').where('user_id', '=', actor.id).where('ticket_id', '=', ticketId).execute();
+    else {
+      const at = new Date(remindAt);
+      if (at.getTime() <= this.ctx.now().getTime()) throw badRequest('Pick a time in the future');
+      if (at.getTime() - this.ctx.now().getTime() > 366 * 86_400_000) throw badRequest('Pick a time within a year');
+      await this.ctx.db
+        .insertInto('support_reminder')
+        .values({ user_id: actor.id, ticket_id: ticketId, remind_at: at })
+        .onConflict((oc) => oc.columns(['user_id', 'ticket_id']).doUpdateSet({ remind_at: at }))
+        .execute();
+    }
+    return this.get(actor, ticketId);
+  }
+
+  /** Sends the reminders that are due. Each is taken off as it is claimed, so two servers never send the same one. */
+  async sendDueReminders(): Promise<number> {
+    const due = await this.ctx.db.deleteFrom('support_reminder').where('remind_at', '<=', this.ctx.now()).returning(['user_id', 'ticket_id']).execute();
+    for (const r of due) {
+      const row = await this.ctx.db
+        .selectFrom('support_ticket as st')
+        .innerJoin('user_identity as u', (j) => j.on('u.id', '=', r.user_id))
+        .select(['st.number', 'st.subject', 'st.tenant_id', 'u.email'])
+        .where('st.id', '=', r.ticket_id)
+        .executeTakeFirst();
+      if (row?.email)
+        await this.ctx.email
+          .send('ticket_internal', row.tenant_id, { to: row.email, subject: `Reminder: [#${row.number}] ${row.subject}`, text: `You asked to be reminded about this ticket.\n\n${this.ctx.workspaceUrl}/o/${row.tenant_id}/support/${r.ticket_id}` })
+          .catch(() => undefined);
+    }
+    return due.length;
+  }
+
+  /** Sets a ticket's properties from one of the organisation's templates. Labels are added to those it has. */
+  async applyTemplate(actor: Actor, tenantId: string, ticketId: string, templateId: string): Promise<TicketDetail> {
+    const t = await this.ownTicket(actor, tenantId, ticketId);
+    const desk = await this.deskOf(tenantId);
+    const tpl = desk.templates.find((x) => x.id === templateId);
+    if (!tpl) throw notFound('Template');
+    const known = new Set(desk.labels.map((l) => l.key));
+    const due = tpl.dueInDays === null ? undefined : new Date(this.ctx.now().getTime() + tpl.dueInDays * 86_400_000).toISOString().slice(0, 10);
+    const labels = [...new Set([...(t.labels ?? []), ...tpl.labels.filter((k) => known.has(k))])].slice(0, 10);
+    await this.ctx.db.insertInto('support_message').values({ id: uuidv7(), ticket_id: ticketId, author_id: actor.id, author_kind: 'system', body: `Applied the ${tpl.title} template`, internal: true }).execute();
+    return this.orgUpdate(actor, tenantId, ticketId, {
+      ...(tpl.priority && { priority: tpl.priority }),
+      ...(tpl.category && { category: tpl.category }),
+      ...(tpl.stage && desk.stages.some((s) => s.key === tpl.stage) && { stage: tpl.stage }),
+      ...(tpl.labels.length && { labels }),
+      ...(tpl.team && desk.teams.some((x) => x.key === tpl.team) && { team: tpl.team }),
+      ...(due && { dueDate: due }),
+    });
+  }
+
+  /** Deletes one of the organisation's tickets, with its conversation, files and links. */
+  async remove(actor: Actor, tenantId: string, ticketId: string): Promise<void> {
+    const t = await this.ownTicket(actor, tenantId, ticketId);
+    await this.ctx.db.deleteFrom('support_ticket').where('id', '=', ticketId).execute();
+    await audit(this.ctx, actor.id, tenantId, 'ticket.deleted', { ticket: `#${t.number}`, subject: t.subject });
+  }
+
   private summaryQuery() {
     return this.ctx.db
       .selectFrom('support_ticket as st')
@@ -877,6 +1189,7 @@ ${onPlatform ? `Reply in your workspace: ${this.ctx.workspaceUrl}/o/${t.tenant_i
         'c.email as creator_email',
         'a.display_name as assignee_name',
         'a.email as assignee_email',
+        sql<string | null>`to_char(st.due_date, 'YYYY-MM-DD')`.as('due_on'),
       ])
       .select((eb) =>
         eb
@@ -909,6 +1222,7 @@ type SummaryRow = {
   source_project: string | null;
   stage: string | null;
   labels: string[] | null;
+  team: string | null;
   assignee_id: string | null;
   assignee_name: string | null;
   assignee_email: string | null;
@@ -917,6 +1231,7 @@ type SummaryRow = {
   updated_at: Date;
   audience: 'organisation' | 'platform';
   escalated_at: Date | null;
+  due_on: string | null;
 };
 
 function toSummary(t: SummaryRow, stages: readonly SupportStage[] = DEFAULT_SUPPORT_STAGES): TicketSummary {
@@ -951,11 +1266,13 @@ function toSummary(t: SummaryRow, stages: readonly SupportStage[] = DEFAULT_SUPP
     stage: stage ? { key: stage.key, label: stage.label, kind: stage.kind } : null,
     sourceProject: t.source_project,
     labels: t.labels ?? [],
+    team: t.team ?? null,
     requesterPhone: t.requester_phone ?? null,
     excerpt: '',
     favorite: false,
     subTotal: 0,
     subDone: 0,
     blockedBy: 0,
+    dueDate: t.due_on ?? null,
   };
 }

@@ -1,4 +1,4 @@
-import { Calendar, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Clock } from 'lucide-react';
+import { Calendar, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { cx } from './components';
@@ -35,6 +35,16 @@ function tint(accent: string | undefined): { className?: string; style?: CSSProp
   return { className: 'brand-scope', style: { '--brand-600': accent, '--brand-contrast': lum > 0.6 ? '#161616' : '#ffffff' } as CSSProperties };
 }
 
+/** "14:15" as "2:15 PM". */
+const twelve = (v: string) => {
+  const x = /^(\d{2}):(\d{2})$/.exec(v);
+  if (!x) return v;
+  const h = Number(x[1]);
+  return `${h % 12 || 12}:${x[2]} ${h >= 12 ? 'PM' : 'AM'}`;
+};
+/** The viewer's time zone, short ("GMT+5", "EST"): times are in it. */
+const zone = () => new Intl.DateTimeFormat(undefined, { timeZoneName: 'short' }).formatToParts(new Date()).find((p) => p.type === 'timeZoneName')?.value ?? '';
+
 const locale = () => (typeof document !== 'undefined' && document.documentElement.lang) || undefined;
 
 /**
@@ -53,6 +63,7 @@ export function DatePicker({
   id,
   invalid,
   accent,
+  plain,
   ...rest
 }: {
   value: string | null | undefined;
@@ -68,6 +79,8 @@ export function DatePicker({
   id?: string;
   invalid?: boolean;
   'aria-label'?: string;
+  /** The date alone, without the calendar mark (a list of properties). */
+  plain?: boolean;
 }) {
   const auto = useId();
   const selected = parse(value);
@@ -185,7 +198,7 @@ export function DatePicker({
           invalid ? 'border-red-500' : open ? 'border-accent-600' : 'border-zinc-300',
         )}
       >
-        <Calendar className="size-4 shrink-0 text-zinc-500" />
+        {!plain && <Calendar className="size-4 shrink-0 text-zinc-500" />}
         <span className={cx('min-w-0 flex-1 truncate', !selected && 'text-zinc-400')}>{selected ? fmt.format(selected) : placeholder}</span>
       </button>
       {open && at && createPortal(
@@ -291,8 +304,10 @@ export function TimePicker({
   step?: number;
   'aria-label'?: string;
 }) {
-  const [text, setText] = useState(value);
-  useEffect(() => setText(value), [value]);
+  // Shown as "2:15 PM" (with the time zone when not being typed in); kept as "14:15".
+  const [text, setText] = useState(twelve(value));
+  const [typing, setTyping] = useState(false);
+  useEffect(() => setText(twelve(value)), [value]);
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -304,11 +319,13 @@ export function TimePicker({
   }, [open, accent]);
   const [h, m] = /^(\d{2}):(\d{2})$/.test(value) ? value.split(':').map(Number) : [null, null];
   const commit = (t: string) => {
-    const x = /^(\d{1,2})[:.]?(\d{2})?$/.exec(t.trim());
-    const hh = x ? Math.min(23, Number(x[1])) : null;
+    const x = /^(\d{1,2})[:.]?(\d{2})?\s*([ap])?\.?\s*m?\.?$/i.exec(t.trim());
+    let hh = x ? Math.min(23, Number(x[1])) : null;
+    const half = x?.[3]?.toLowerCase();
+    if (hh !== null && half && hh <= 12) hh = (hh % 12) + (half === 'p' ? 12 : 0);
     const mm = x ? Math.min(59, Number(x[2] ?? 0)) : 0;
     const clean = hh === null ? '' : `${pad(hh)}:${pad(mm)}`;
-    setText(clean);
+    setText(twelve(clean));
     onChange(clean);
   };
   useEffect(() => {
@@ -322,8 +339,8 @@ export function TimePicker({
     const place = () => {
       const r = box.current?.getBoundingClientRect();
       if (!r) return;
-      const up = window.innerHeight - r.bottom < 280 && r.top > window.innerHeight - r.bottom;
-      setAt({ position: 'fixed', width: 168, ...(up ? { bottom: window.innerHeight - r.top + 4 } : { top: r.bottom + 4 }), left: Math.max(8, Math.min(r.right - 168, window.innerWidth - 176)) });
+      const up = window.innerHeight - r.bottom < 390 && r.top > window.innerHeight - r.bottom;
+      setAt({ position: 'fixed', width: 264, ...(up ? { bottom: window.innerHeight - r.top + 4 } : { top: r.bottom + 4 }), left: Math.max(8, Math.min(r.right - 264, window.innerWidth - 272)) });
     };
     place();
     // The page moving under the popup moves it too; scrolling the lists inside it does not.
@@ -335,65 +352,132 @@ export function TimePicker({
       window.removeEventListener('scroll', onScroll, true);
     };
   }, [open]);
-  // Bring the chosen hour and minute into view once, when the list opens (not again as it is scrolled or moved).
-  const centred = useRef(false);
+  // The clock works on a draft: the hour first, then the minute; OK keeps it.
+  const [draft, setDraft] = useState({ h: 9, m: 0 });
+  const [mode, setMode] = useState<'hour' | 'minute'>('hour');
   useEffect(() => {
-    if (!open) centred.current = false;
-    else if (at && !centred.current) {
-      centred.current = true;
-      panel.current?.querySelectorAll('[aria-selected="true"]').forEach((el) => el.scrollIntoView({ block: 'center' }));
+    if (open) {
+      setDraft({ h: h ?? 9, m: m ?? 0 });
+      setMode('hour');
     }
-  }, [open, at]);
-  const hours = Array.from({ length: 24 }, (_, i) => i);
-  const minutes = Array.from({ length: Math.ceil(60 / step) }, (_, i) => i * step);
-  const cell = (on: boolean) => cx('flex h-8 w-full items-center justify-center text-sm tabular-nums', on ? 'bg-accent-600 font-semibold text-on-accent' : 'text-ink hover:bg-zinc-100');
+  }, [open]);
+  const face = useRef<HTMLDivElement>(null);
+  const dragging = useRef(false);
+  const pm = draft.h >= 12;
+  const h12 = draft.h % 12 || 12;
+  /** Where a pointer is on the face, as a choice: an hour (1 to 12) or a minute. */
+  const pickAt = (x: number, y: number, done: boolean) => {
+    const r = face.current?.getBoundingClientRect();
+    if (!r) return;
+    const deg = (Math.atan2(x - r.left - r.width / 2, -(y - r.top - r.height / 2)) * 180) / Math.PI;
+    const turn = (deg + 360) % 360;
+    if (mode === 'hour') {
+      const n = Math.round(turn / 30) % 12 || 12;
+      setDraft((d) => ({ ...d, h: (n % 12) + (d.h >= 12 ? 12 : 0) }));
+      if (done) setMode('minute');
+    } else setDraft((d) => ({ ...d, m: (Math.round(turn / 6 / step) * step) % 60 }));
+  };
+  const R = 84;
+  const marks = mode === 'hour' ? Array.from({ length: 12 }, (_, i) => i + 1) : Array.from({ length: 12 }, (_, i) => i * 5);
+  const chosen = mode === 'hour' ? h12 : draft.m;
+  const angle = mode === 'hour' ? (h12 % 12) * 30 : draft.m * 6;
+  const keep = () => {
+    const t = `${pad(draft.h)}:${pad(draft.m)}`;
+    setText(twelve(t));
+    onChange(t);
+    setOpen(false);
+  };
+  const big = (on: boolean) => cx('flex h-16 w-20 items-center justify-center text-4xl tabular-nums', on ? 'bg-accent-100 text-accent-700' : 'bg-zinc-100 text-ink hover:bg-zinc-200');
+  const half = (on: boolean) => cx('flex h-8 w-12 items-center justify-center text-xs font-medium', on ? 'bg-accent-100 text-accent-700' : 'text-zinc-600 hover:bg-zinc-50');
   return (
     <div ref={box} className={cx('relative', brand.className, className)} style={brand.style}>
       <input
         aria-label={label}
         inputMode="numeric"
-        placeholder="HH:MM"
-        value={text}
+        placeholder="e.g. 2:15 PM"
+        value={typing || !text ? text : `${text} ${zone()}`}
+        onFocus={() => setTyping(true)}
         disabled={disabled}
         onChange={(e) => setText(e.target.value)}
-        onBlur={(e) => commit(e.target.value)}
+        // Clicking the field opens the clock; the time can still be typed.
+        onClick={() => setOpen(true)}
+        onBlur={(e) => (setTyping(false), commit(e.target.value))}
         onKeyDown={(e) => {
           if (e.key === 'Enter') commit((e.target as HTMLInputElement).value);
           if (e.key === 'ArrowDown' && !open) setOpen(true);
           if (e.key === 'Escape') setOpen(false);
         }}
-        className="h-9 w-full border border-zinc-300 bg-snow ps-3 pe-9 text-sm tabular-nums focus:border-accent-600 focus:outline-none disabled:opacity-50"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        className="h-9 w-full cursor-pointer border border-zinc-300 bg-snow px-3 text-sm tabular-nums focus:border-accent-600 focus:outline-none disabled:cursor-default disabled:opacity-50"
       />
-      <button type="button" disabled={disabled} aria-label="Pick a time" aria-expanded={open} onClick={() => setOpen(!open)} className="absolute inset-y-0 end-0 flex w-9 items-center justify-center text-zinc-500 hover:text-ink disabled:opacity-50">
-        <Clock className="size-4" />
-      </button>
       {open && at && createPortal(
-        <div ref={panel} role="dialog" aria-label="Choose a time" style={{ ...at, ...brand.style }} className={cx('z-[100] border border-zinc-300 bg-snow p-2 shadow-lg', brand.className)}>
-          <div className="grid grid-cols-2 gap-2">
-            <div role="listbox" aria-label="Hour" className="max-h-56 overflow-y-auto">
-              {hours.map((x) => (
-                <button key={x} type="button" role="option" aria-selected={x === h} className={cell(x === h)} onClick={() => onChange(`${pad(x)}:${pad(m ?? 0)}`)}>
-                  {pad(x)}
-                </button>
-              ))}
+        <div ref={panel} role="dialog" aria-label="Choose a time" style={{ ...at, ...brand.style }} className={cx('z-[100] border border-zinc-300 bg-snow p-4 shadow-lg', brand.className)}
+          onKeyDown={(e) => e.key === 'Escape' && (e.stopPropagation(), setOpen(false))}>
+          <div className="text-[11px] font-medium tracking-wide text-zinc-500 uppercase">Select time</div>
+          <div className="mt-3 flex items-center justify-center gap-1.5">
+            <button type="button" aria-label="Hour" aria-pressed={mode === 'hour'} className={big(mode === 'hour')} onClick={() => setMode('hour')}>
+              {pad(h12)}
+            </button>
+            <span className="text-3xl text-ink">:</span>
+            <button type="button" aria-label="Minute" aria-pressed={mode === 'minute'} className={big(mode === 'minute')} onClick={() => setMode('minute')}>
+              {pad(draft.m)}
+            </button>
+            <div className="ms-1.5 flex flex-col divide-y divide-zinc-300 border border-zinc-300">
+              <button type="button" aria-pressed={!pm} className={half(!pm)} onClick={() => pm && setDraft((d) => ({ ...d, h: d.h - 12 }))}>
+                AM
+              </button>
+              <button type="button" aria-pressed={pm} className={half(pm)} onClick={() => !pm && setDraft((d) => ({ ...d, h: d.h + 12 }))}>
+                PM
+              </button>
             </div>
-            <div role="listbox" aria-label="Minute" className="max-h-56 overflow-y-auto">
-              {minutes.map((x) => (
-                <button
-                  key={x}
-                  type="button"
+          </div>
+          <div
+            ref={face}
+            role="listbox"
+            aria-label={mode === 'hour' ? 'Hours' : 'Minutes'}
+            className="relative mx-auto mt-4 size-[216px] touch-none rounded-full bg-zinc-100 select-none"
+            onPointerDown={(e) => {
+              dragging.current = true;
+              e.currentTarget.setPointerCapture(e.pointerId);
+              pickAt(e.clientX, e.clientY, false);
+            }}
+            onPointerMove={(e) => dragging.current && pickAt(e.clientX, e.clientY, false)}
+            onPointerUp={(e) => {
+              if (!dragging.current) return;
+              dragging.current = false;
+              pickAt(e.clientX, e.clientY, true);
+            }}
+          >
+            <span className="absolute start-1/2 top-1/2 size-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent-600" />
+            <span className="absolute start-1/2 bottom-1/2 w-0.5 origin-bottom bg-accent-600" style={{ height: R, transform: `translateX(-50%) rotate(${angle}deg)` }} />
+            {marks.map((n) => {
+              const a = ((mode === 'hour' ? n % 12 : n / 5) * 30 * Math.PI) / 180;
+              const on = n === chosen;
+              return (
+                <span
+                  key={n}
                   role="option"
-                  aria-selected={x === m}
-                  className={cell(x === m)}
-                  onClick={() => {
-                    onChange(`${pad(h ?? 0)}:${pad(x)}`);
-                    setOpen(false);
-                  }}
+                  aria-selected={on}
+                  className={cx('pointer-events-none absolute flex size-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full text-sm tabular-nums', on ? 'bg-accent-600 font-medium text-on-accent' : 'text-zinc-700')}
+                  style={{ left: 108 + R * Math.sin(a), top: 108 - R * Math.cos(a) }}
                 >
-                  {pad(x)}
-                </button>
-              ))}
-            </div>
+                  {mode === 'hour' ? n : pad(n)}
+                </span>
+              );
+            })}
+            {/* A minute between the marks still gets its dot at the end of the hand. */}
+            {mode === 'minute' && draft.m % 5 !== 0 && (
+              <span className="pointer-events-none absolute size-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent-600" style={{ left: 108 + R * Math.sin((angle * Math.PI) / 180), top: 108 - R * Math.cos((angle * Math.PI) / 180) }} />
+            )}
+          </div>
+          <div className="mt-3 flex items-center justify-end gap-1">
+            <button type="button" onClick={() => setOpen(false)} className="px-3 py-1.5 text-sm font-medium text-accent-700 hover:bg-accent-50">
+              Cancel
+            </button>
+            <button type="button" onClick={keep} className="px-3 py-1.5 text-sm font-medium text-accent-700 hover:bg-accent-50">
+              OK
+            </button>
           </div>
         </div>,
         box.current?.closest('dialog') ?? document.body,
@@ -424,7 +508,7 @@ export function DateTimePicker({
   return (
     <div className={cx('flex gap-2', className)}>
       <DatePicker id={id} value={date} invalid={invalid} accent={accent} className="min-w-0 flex-1" onChange={(d) => onChange(d ? `${d}T${time || '00:00'}` : '')} />
-      <TimePicker value={time} accent={accent} disabled={!date} className="w-28 shrink-0" onChange={(t) => onChange(date ? `${date}T${t || '00:00'}` : '')} />
+      <TimePicker value={time} accent={accent} disabled={!date} className="w-40 shrink-0" onChange={(t) => onChange(date ? `${date}T${t || '00:00'}` : '')} />
     </div>
   );
 }

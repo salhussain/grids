@@ -158,7 +158,7 @@ const ar: Catalog = {
       settings: 'الإعدادات',
       help: 'المساعدة',
       home: 'الرئيسية',
-      myWork: 'عملي',
+      myWork: 'مهامي',
       people: 'الأشخاص',
       structure: 'الهيكل',
       entityTypes: 'أنواع الكيانات',

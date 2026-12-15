@@ -1,36 +1,30 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
-  AppWindow,
-  Building2,
-  Check,
   Eye,
-  Globe,
-  LogIn,
+  FileText,
   Home,
+  LayoutDashboard,
+  LifeBuoy,
+  Link,
   Network,
+  PanelBottom,
+  PanelLeft,
+  PanelRight,
   Plus,
-  Save as SaveIcon,
+  ShieldCheck,
+  Smartphone,
   Users,
   X,
-  LayoutDashboard,
-  BarChart3,
-  LifeBuoy,
-  FileText,
-  ShieldCheck,
 } from 'lucide-react';
-import type { LucideIcon } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { Theme } from '@grids/schema';
 import {
   Button,
   Dialog,
   ErrorNotice,
-  Field,
   Input,
   PageHeader,
-  VerticalTabs,
   Status,
-  Switch,
   Textarea,
   cx,
   useToast,
@@ -38,129 +32,21 @@ import {
 import { api } from '../api';
 import { NoAccess, useCan, useWorkspace } from '../session';
 import { useT } from '../i18n';
-import { applyTheme, brandRange, chartPalette, contrastOn } from '../theme';
-import { ImageField } from './projects/fields';
-
-// Colours to start from; the last tile opens the colour window for anything else.
-const PRESETS = [
-  '#0f62fe',
-  '#198038',
-  '#8a3ffc',
-  '#da1e28',
-  '#007d79',
-  '#ff832b',
-  '#161616',
-  '#b28600',
-  '#0072c3',
-  '#d12771',
-  '#525252',
-  '#1192e8',
-  '#24a148',
-  '#6929c4',
-  '#a2191f',
-  '#005d5d',
-  '#ba4e00',
-  '#878d96',
-  '#8e6a00',
-  '#9f1853',
-  '#0043ce',
-];
+import { applyTheme, brandRange, chartPalette } from '../theme';
+import { PictureCards } from './PictureCards';
+import { ColourPopover } from './projects/ColourPopover';
+import {
+  ChoiceSelect,
+  ColourPicker,
+  ImageField,
+  Section,
+  SettingRow,
+  YesNo,
+} from './projects/fields';
 
 const HEX = /^#[0-9a-f]{6}$/i;
-/** Any colour: a large picker and the colour code (type it or paste it), with a swatch of what it will look like. */
-function ColourDialog({
-  value,
-  onPick,
-  onClose,
-}: {
-  value: string;
-  onPick(c: string): void;
-  onClose(): void;
-}) {
-  const [hex, setHex] = useState(value);
-  const ok = HEX.test(hex);
-  const type = (raw: string) => {
-    const t = raw.trim().replace(/^#?/, '#').slice(0, 7);
-    setHex(t.toLowerCase());
-  };
-  return (
-    <Dialog
-      open
-      onClose={onClose}
-      title="Pick a colour"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button disabled={!ok} onClick={() => (onPick(hex), onClose())}>
-            Use this colour
-          </Button>
-        </>
-      }
-    >
-      <div className="space-y-4">
-        <label
-          className="relative block h-40 cursor-pointer border border-zinc-300"
-          style={{ background: ok ? hex : value }}
-          title="Click to choose a colour"
-        >
-          <input
-            type="color"
-            value={ok ? hex : value}
-            onChange={(e) => setHex(e.target.value)}
-            aria-label="Colour picker"
-            className="absolute inset-0 size-full cursor-pointer opacity-0"
-          />
-          <span className="absolute inset-x-0 bottom-0 bg-black/45 px-3 py-1.5 text-xs text-white">
-            Click to choose a colour
-          </span>
-        </label>
-        <Field
-          label="Colour code"
-          hint="For example #7ea6f4"
-          error={!ok && hex.length > 1 ? 'Use six letters or numbers, like #7ea6f4' : undefined}
-        >
-          <Input
-            value={hex}
-            onChange={(e) => type(e.target.value)}
-            className="font-mono"
-            autoFocus
-            spellCheck={false}
-            maxLength={7}
-          />
-        </Field>
-      </div>
-    </Dialog>
-  );
-}
 
 type View = 'workspace' | 'signin' | 'tab' | 'charts' | 'help';
-/** An on/off setting: what it does on the left, the switch on the right. */
-function ToggleRow({
-  label,
-  description,
-  checked,
-  onChange,
-  disabled,
-}: {
-  label: string;
-  description?: string;
-  checked: boolean;
-  onChange(v: boolean): void;
-  disabled?: boolean;
-}) {
-  return (
-    <div className="flex items-center justify-between gap-4">
-      <div className="min-w-0 text-sm leading-tight">
-        <div className="text-ink">{label}</div>
-        {description && <div className="mt-0.5 text-xs text-zinc-500">{description}</div>}
-      </div>
-      <Switch label={label} checked={checked} onChange={onChange} disabled={disabled} />
-    </div>
-  );
-}
-
 function Mark({ draft, name, className }: { draft: Theme; name: string; className?: string }) {
   return draft.logo ? (
     <img src={draft.logo} alt="" className={cx('object-contain', className)} />
@@ -297,21 +183,38 @@ function HelpView({ draft, name }: { draft: Theme; name: string }) {
           </div>
         )}
       </div>
-      <div className={cx('absolute bottom-14 w-72 overflow-hidden rounded-[18px] bg-snow text-xs shadow-2xl', left ? 'start-6' : 'end-6')}>
+      <div
+        className={cx(
+          'absolute bottom-14 w-72 overflow-hidden rounded-[18px] bg-snow text-xs shadow-2xl',
+          left ? 'start-6' : 'end-6',
+        )}
+      >
         <header className="flex items-center gap-2 bg-accent-600 px-4 py-3 text-on-accent">
           <span className="flex min-w-0 flex-1 items-center gap-2 text-sm font-semibold">
-            <LifeBuoy className="size-4 shrink-0" /> <span className="truncate">New request · {name}</span>
+            <LifeBuoy className="size-4 shrink-0" />{' '}
+            <span className="truncate">New request · {name}</span>
           </span>
           <X className="size-4 opacity-70" aria-hidden />
         </header>
         <div className="space-y-3 p-4">
           <p className="text-zinc-600">Tell us what you need and we will get back to you.</p>
-          <div className="h-8 border border-zinc-300 bg-snow px-2 leading-8 text-zinc-400">What is it about?</div>
-          <div className="h-16 border border-zinc-300 bg-snow px-2 pt-1.5 text-zinc-400">Your message</div>
-          <span className="inline-flex h-8 items-center bg-accent-600 px-3 font-medium text-on-accent">Send</span>
+          <div className="h-8 border border-zinc-300 bg-snow px-2 leading-8 text-zinc-400">
+            What is it about?
+          </div>
+          <div className="h-16 border border-zinc-300 bg-snow px-2 pt-1.5 text-zinc-400">
+            Your message
+          </div>
+          <span className="inline-flex h-8 items-center bg-accent-600 px-3 font-medium text-on-accent">
+            Send
+          </span>
         </div>
       </div>
-      <div className={cx('absolute bottom-6 flex size-8 items-center justify-center rounded-full bg-accent-600 text-on-accent', left ? 'start-6' : 'end-6')}>
+      <div
+        className={cx(
+          'absolute bottom-6 flex size-8 items-center justify-center rounded-full bg-accent-600 text-on-accent',
+          left ? 'start-6' : 'end-6',
+        )}
+      >
         <LifeBuoy className="size-4" />
       </div>
     </div>
@@ -580,7 +483,7 @@ function BrandPreview({
     <div
       ref={ref}
       className={cx(
-        'min-h-80 overflow-hidden border border-zinc-200 bg-canvas',
+        'brand-scope min-h-80 overflow-hidden border border-zinc-200 bg-canvas',
         view === 'workspace' && 'flex',
       )}
       aria-label="Branding preview"
@@ -621,80 +524,43 @@ function BrandPreview({
   );
 }
 
-/** A choice of bottom-left or bottom-right, drawn as a corner. */
-function SidePick({
-  title,
-  intro,
-  value,
-  onChange,
-}: {
-  title: string;
-  intro: string;
-  value: 'left' | 'right';
-  onChange(v: 'left' | 'right'): void;
-}) {
-  return (
-    <div>
-      <div className="mb-0.5 text-[13px] font-medium text-zinc-700">{title}</div>
-      <p className="mb-2 text-xs text-zinc-500">{intro}</p>
-      <div role="radiogroup" aria-label={title} className="grid grid-cols-2 gap-3">
-        {(['left', 'right'] as const).map((side) => (
-          <button
-            key={side}
-            role="radio"
-            aria-checked={value === side}
-            onClick={() => onChange(side)}
-            className={cx(
-              'border p-2 text-start',
-              value === side
-                ? 'border-accent-600 bg-accent-50'
-                : 'border-zinc-200 hover:border-zinc-400',
-            )}
-          >
-            <span className="relative block h-14 border border-zinc-200 bg-zinc-50">
-              <i
-                className={cx(
-                  'absolute bottom-1.5 block size-4 bg-accent-600',
-                  side === 'left' ? 'left-1.5' : 'right-1.5',
-                )}
-              />
-            </span>
-            <span className="mt-2 block text-sm font-medium">Bottom {side}</span>
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-}
+const CORNERS = {
+  left: { label: 'Bottom left', text: 'In the left corner of the window', icon: PanelLeft },
+  right: { label: 'Bottom right', text: 'In the right corner of the window', icon: PanelRight },
+};
 
-/** A titled box of settings, in the organisation's colour: the same as on a project's settings page. */
-function BrandCard({
-  title,
-  text,
-  children,
-}: {
-  title: string;
-  text: string;
-  children: React.ReactNode;
-}) {
-  const color = 'var(--brand-600)';
+const SIDEBARS = [
+  { value: 'dark', label: 'Dark', text: 'Dark panel, light text', panel: 'bg-chrome' },
+  {
+    value: 'light',
+    label: 'Light',
+    text: 'White panel, soft lines',
+    panel: 'border-e border-zinc-200 bg-snow',
+  },
+  {
+    value: 'brand',
+    label: 'Brand colour',
+    text: 'Filled with your colour',
+    panel: 'bg-accent-700',
+  },
+] as const;
+
+function SidebarPicture({ panel, light }: { panel: string; light: boolean }) {
   return (
-    <section
-      className="border border-s-[3px] border-zinc-200 bg-snow"
-      style={{ borderInlineStartColor: color }}
-    >
-      <header
-        className="border-b px-5 py-3.5"
-        style={{
-          background: `color-mix(in srgb, ${color} 7%, var(--color-snow))`,
-          borderBottomColor: `color-mix(in srgb, ${color} 18%, var(--color-zinc-200))`,
-        }}
-      >
-        <h3 className="text-sm font-semibold">{title}</h3>
-        <p className="mt-0.5 text-xs text-zinc-500">{text}</p>
-      </header>
-      <div className="min-w-0 space-y-5 p-5">{children}</div>
-    </section>
+    <span className="flex h-16 border border-zinc-200 bg-zinc-50">
+      <span className={cx('flex w-1/3 flex-col gap-1.5 p-2', panel)}>
+        {[0, 1, 2].map((i) => (
+          <i
+            key={i}
+            className={cx('h-1.5', light ? 'bg-zinc-300' : 'bg-white/40', i === 1 && 'w-2/3')}
+          />
+        ))}
+      </span>
+      <span className="flex-1 space-y-1.5 p-2">
+        <i className="block h-1.5 w-1/2 bg-zinc-300" />
+        <i className="block h-5 bg-snow" />
+      </span>
+    </span>
   );
 }
 
@@ -705,6 +571,9 @@ export function BrandingPage() {
   const qc = useQueryClient();
   const toast = useToast();
   const [draft, setDraft] = useState<Theme>(ws.theme);
+  const [previewing, setPreviewing] = useState(false);
+  // "Your own" was picked, even while its colours are still those of a ready-made set.
+  const [ownPalette, setOwnPalette] = useState(false);
   const save = useMutation({
     mutationFn: () => api.setTheme(ws.tenant.id, draft),
     onSuccess: async () => {
@@ -713,484 +582,30 @@ export function BrandingPage() {
     },
   });
   if (!can('branding.manage')) return <NoAccess what="branding" />;
-  const set = <K extends keyof Theme>(k: K, v: Theme[K]) => setDraft((d) => ({ ...d, [k]: v }));
-  const featured = ws.features.includes('custom_branding');
 
-  const [section, setSection] = useState('workspace');
-  const [previewing, setPreviewing] = useState(false);
-  const [picking, setPicking] = useState(false);
-  const [chartEdit, setChartEdit] = useState<number | null>(null);
-  const setChartColours = (colors: string[]) => set('chartColors', { mode: 'custom', colors });
-  const setPalette = (id: string) => {
-    const pl = PALETTES.find((x) => x.id === id)!;
-    if (id === 'standard' || id === 'brand')
-      set('chartColors', { mode: id, colors: draft.chartColors.colors });
-    else
-      set('chartColors', {
-        mode: 'custom',
-        colors:
-          pl.colors ??
-          (draft.chartColors.colors.length ? draft.chartColors.colors : STANDARD.slice(0, 4)),
-      });
-  };
-  const custom = !PRESETS.includes(draft.primaryColor.toLowerCase());
+  const set = <K extends keyof Theme>(k: K, v: Theme[K]) => setDraft((d) => ({ ...d, [k]: v }));
+  const setSignin = (v: Partial<Theme['signin']>) => set('signin', { ...draft.signin, ...v });
+  const featured = ws.features.includes('custom_branding');
   const dirty = JSON.stringify(draft) !== JSON.stringify(ws.theme);
   const name = draft.appName || ws.tenant.name;
-  const ident = (
-    <div className="space-y-5">
-      <Field label="Workspace name" hint={`Shown instead of “${ws.tenant.name}” when set`}>
-        <Input
-          icon={Building2}
-          value={draft.appName}
-          onChange={(e) => set('appName', e.target.value)}
-          placeholder={ws.tenant.name}
-          maxLength={40}
-        />
-      </Field>
-      <Field label="Welcome message" hint="Shown on everyone’s home page">
-        <Textarea
-          rows={3}
-          value={draft.welcomeMessage}
-          onChange={(e) => set('welcomeMessage', e.target.value)}
-          maxLength={500}
-        />
-      </Field>
-      <div className="grid gap-5 sm:grid-cols-2">
-        <ImageField
-          label="Logo"
-          intro="Shown in the sidebar and on sign-in"
-          aspect="wide"
-          value={draft.logo}
-          maxSize={256}
-          onChange={(logo) => set('logo', logo)}
-        />
-        <ImageField
-          label="Dark logo"
-          intro="For dark backgrounds; the logo if empty"
-          aspect="wide"
-          value={draft.logoDark}
-          maxSize={256}
-          onChange={(v) => set('logoDark', v)}
-        />
-      </div>
-    </div>
-  );
-  const colourPart = (
-    <div className="space-y-5">
-      <div>
-        <div>
-          <div className="mb-0.5 text-[13px] font-medium text-zinc-700">Brand colour</div>
-          <p className="mb-2 text-xs text-zinc-500">
-            Used for buttons, links and highlights across the workspace.
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            {PRESETS.map((c) => (
-              <button
-                key={c}
-                onClick={() => set('primaryColor', c)}
-                aria-label={`Use ${c}`}
-                aria-pressed={draft.primaryColor.toLowerCase() === c}
-                className="flex size-9 items-center justify-center"
-                style={{ background: c }}
-              >
-                {draft.primaryColor.toLowerCase() === c && (
-                  <Check className="size-4" style={{ color: contrastOn(c) }} />
-                )}
-              </button>
-            ))}
-            {/* Any other colour: the tile shows it once chosen, and opens the colour window. */}
-            <button
-              type="button"
-              title="Pick any colour"
-              aria-label="Pick any colour"
-              onClick={() => setPicking(true)}
-              className={cx(
-                'flex size-9 items-center justify-center text-zinc-500 hover:text-ink',
-                !custom && 'border-2 border-dashed border-zinc-300 bg-zinc-50',
-              )}
-              style={custom ? { background: draft.primaryColor } : undefined}
-            >
-              {custom ? (
-                <Check className="size-4" style={{ color: contrastOn(draft.primaryColor) }} />
-              ) : (
-                <Plus className="size-4" />
-              )}
-            </button>
-          </div>
-        </div>
-      </div>
-      <div>
-        <div className="mb-0.5 text-[13px] font-medium text-zinc-700">Sidebar</div>
-        <p className="mb-2 text-xs text-zinc-500">How the navigation panel on the left looks.</p>
-        <div role="radiogroup" aria-label="Sidebar style" className="grid grid-cols-3 gap-3">
-          {(['dark', 'light', 'brand'] as const).map((st) => (
-            <button
-              key={st}
-              role="radio"
-              aria-checked={draft.sidebar === st}
-              onClick={() => set('sidebar', st)}
-              className={cx(
-                'border p-2 text-start transition-colors',
-                draft.sidebar === st
-                  ? 'border-accent-600 bg-accent-50'
-                  : 'border-zinc-200 hover:border-zinc-400',
-              )}
-            >
-              <span className="flex h-16 border border-zinc-200 bg-zinc-50">
-                <span
-                  className={cx(
-                    'flex w-1/3 flex-col gap-1.5 p-2',
-                    st === 'dark'
-                      ? 'bg-chrome'
-                      : st === 'light'
-                        ? 'border-r border-zinc-200 bg-snow'
-                        : 'bg-accent-700',
-                  )}
-                >
-                  {[0, 1, 2].map((i) => (
-                    <i
-                      key={i}
-                      className={cx(
-                        'h-1.5',
-                        st === 'light' ? 'bg-zinc-300' : 'bg-white/40',
-                        i === 1 && 'w-2/3',
-                      )}
-                    />
-                  ))}
-                </span>
-                <span className="flex-1 space-y-1.5 p-2">
-                  <i className="block h-1.5 w-1/2 bg-zinc-300" />
-                  <i className="block h-5 bg-snow" />
-                </span>
-              </span>
-              <span className="mt-2 block text-sm font-medium">
-                {st === 'brand' ? 'Brand colour' : st === 'dark' ? 'Dark' : 'Light'}
-              </span>
-              <span className="block text-xs text-zinc-500">
-                {st === 'brand'
-                  ? 'Filled with your colour'
-                  : st === 'dark'
-                    ? 'Dark panel, light text'
-                    : 'White panel, soft lines'}
-              </span>
-            </button>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-  const chartsPart = (
-    <div id="charts" className="scroll-mt-24 space-y-3">
-      <div className="text-[13px] font-medium text-zinc-700">Charts</div>
-      <p className="mb-2 text-xs text-zinc-500">
-        Colours used for chart series on dashboards. Pick a set or build your own.
-      </p>
-      <div
-        role="radiogroup"
-        aria-label="Chart palette"
-        className="grid grid-cols-2 gap-3 sm:grid-cols-3"
-      >
-        {PALETTES.map((pl) => {
-          const on = paletteId(draft.chartColors) === pl.id;
-          const colours =
-            pl.colors ??
-            (pl.id === 'brand' ? brandRange(draft.primaryColor) : draft.chartColors.colors);
-          return (
-            <button
-              key={pl.id}
-              role="radio"
-              aria-checked={on}
-              onClick={() => setPalette(pl.id)}
-              className={cx(
-                'flex flex-col justify-start border p-2 text-start',
-                on ? 'border-accent-600 bg-accent-50' : 'border-zinc-200 hover:border-zinc-400',
-              )}
-            >
-              <span className="flex h-6">
-                {(colours.length ? colours : ['#d4d4d8']).slice(0, 8).map((c, i) => (
-                  <i key={i} className="block flex-1" style={{ background: c }} />
-                ))}
-              </span>
-              <span className="mt-2 block text-sm font-medium">{pl.label}</span>
-              <span className="block text-xs text-zinc-500">{pl.note}</span>
-            </button>
-          );
-        })}
-      </div>
-      {draft.chartColors.mode === 'custom' && (
-        <div>
-          <div className="mb-1 text-xs text-zinc-500">
-            Your colours, in the order series use them. Click one to change it; the × clears it.
-            With none, the standard set is used.
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {Array.from({ length: 8 }, (_, i) => draft.chartColors.colors[i]).map((c, i) =>
-              c ? (
-                <span key={i} className="group relative">
-                  <button
-                    type="button"
-                    aria-label={`Change colour ${i + 1}`}
-                    onClick={() => setChartEdit(i)}
-                    className="block size-9"
-                    style={{ background: c }}
-                  />
-                  <button
-                    type="button"
-                    aria-label={`Clear colour ${i + 1}`}
-                    onClick={() =>
-                      setChartColours(draft.chartColors.colors.filter((_, j) => j !== i))
-                    }
-                    className="absolute -top-1.5 -right-1.5 hidden size-4 items-center justify-center bg-ink text-white group-focus-within:flex group-hover:flex"
-                  >
-                    <X className="size-3" />
-                  </button>
-                </span>
-              ) : (
-                <button
-                  key={i}
-                  type="button"
-                  aria-label={`Add colour ${i + 1}`}
-                  onClick={() => setChartEdit(-1)}
-                  className="flex size-9 items-center justify-center border-2 border-dashed border-zinc-300 bg-zinc-50 text-zinc-500 hover:text-ink"
-                >
-                  <Plus className="size-4" />
-                </button>
-              ),
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-  const signinPart = (
-    <div className="space-y-5">
-      <div>
-        <div className="mb-0.5 text-[13px] font-medium text-zinc-700">Background</div>
-        <p className="mb-2 text-xs text-zinc-500">Behind the sign-in card.</p>
-        <div
-          className="grid grid-cols-2 gap-3 sm:grid-cols-4"
-          role="radiogroup"
-          aria-label="Sign-in background"
-        >
-          {BACKGROUNDS.map(([id, label, note, cls]) => (
-            <button
-              key={id}
-              role="radio"
-              aria-checked={draft.signin.background === id}
-              onClick={() => set('signin', { ...draft.signin, background: id })}
-              className={cx(
-                'border p-2 text-start',
-                draft.signin.background === id
-                  ? 'border-accent-600 bg-accent-50'
-                  : 'border-zinc-200 hover:border-zinc-400',
-              )}
-            >
-              <span className={cx('flex h-20 items-center justify-center', cls)}>
-                <span className="w-12 space-y-1 border border-zinc-200 bg-snow p-1.5">
-                  <i className="mx-auto block size-2.5 bg-accent-600" />
-                  <i className="block h-1 bg-zinc-200" />
-                  <i className="block h-2 bg-accent-600" />
-                </span>
-              </span>
-              <span className="mt-2 block text-sm font-medium">{label}</span>
-              <span className="block text-xs text-zinc-500">{note}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-      <Field label="Line under the name" hint="For example “Ministry of Health”">
-        <Input
-          value={draft.signin.tagline}
-          maxLength={80}
-          onChange={(e) => set('signin', { ...draft.signin, tagline: e.target.value })}
-        />
-      </Field>
-      <div className="space-y-4">
-        <ToggleRow
-          label="Use my own terms and privacy links"
-          description="Off: the sign-in page links to the platform's terms and privacy pages."
-          checked={draft.signin.ownLinks}
-          onChange={(v) => set('signin', { ...draft.signin, ownLinks: v })}
-        />
-        {draft.signin.ownLinks && (
-          <>
-            <Field label="Terms link" hint="Where “Terms” opens. Leave empty to hide it.">
-              <Input
-                icon={FileText}
-                placeholder="https://example.org/terms"
-                value={draft.signin.termsUrl}
-                onChange={(e) =>
-                  set('signin', { ...draft.signin, termsUrl: e.target.value.trim() })
-                }
-              />
-            </Field>
-            <Field label="Privacy link" hint="Where “Privacy” opens. Leave empty to hide it.">
-              <Input
-                icon={ShieldCheck}
-                placeholder="https://example.org/privacy"
-                value={draft.signin.privacyUrl}
-                onChange={(e) =>
-                  set('signin', { ...draft.signin, privacyUrl: e.target.value.trim() })
-                }
-              />
-            </Field>
-          </>
-        )}
-      </div>
-    </div>
-  );
-  const tabPart = (
-    <div className="space-y-5">
-      <div className="space-y-5">
-        <div className="grid gap-5 sm:grid-cols-2">
-          <ImageField
-            label="Tab icon"
-            intro="For light browsers; the logo if empty"
-            aspect="wide"
-            value={draft.favicon}
-            maxSize={128}
-            onChange={(v) => set('favicon', v)}
-          />
-          <ImageField
-            label="Tab icon, dark"
-            intro="For dark browsers; the light icon if empty"
-            aspect="wide"
-            value={draft.faviconDark}
-            maxSize={128}
-            onChange={(v) => set('faviconDark', v)}
-          />
-        </div>
-        <div className="space-y-5">
-          <Field label="Tab title" hint="Shown after the page name; the workspace name when empty">
-            <Input
-              value={draft.tabTitle}
-              maxLength={40}
-              onChange={(e) => set('tabTitle', e.target.value)}
-              placeholder={draft.appName || ws.tenant.name}
-            />
-          </Field>
-          <ToggleRow
-            label="Colour the toolbar"
-            description="On phones, the browser's top bar uses your brand colour."
-            checked={draft.toolbarColour}
-            onChange={(v) => set('toolbarColour', v)}
-          />
-        </div>
-      </div>
-      <SidePick
-        title="Help button on the platform"
-        intro="Which corner it sits in inside the workspace."
-        value={draft.platformHelpPosition ?? draft.helpPosition}
-        onChange={(v) => set('platformHelpPosition', v)}
-      />
-      <SidePick
-        title="Help button on the front end"
-        intro="Which corner it sits in on pages anyone can open, the portal and embedded windows."
-        value={draft.helpPosition}
-        onChange={(v) => set('helpPosition', v)}
-      />
-    </div>
-  );
-  const publicPart = (
-    <div className="space-y-8">
-      <div className="space-y-5">
-        <ToggleRow
-          label="Show “Powered by Grids”"
-          description="Always shown in the corner of pages anyone can open."
-          checked
-          disabled
-          onChange={() => undefined}
-        />
-        <Field label="Footer text" hint="Shown on pages anyone can open">
-          <Input
-            value={draft.publicPages.footer}
-            maxLength={200}
-            onChange={(e) => set('publicPages', { ...draft.publicPages, footer: e.target.value })}
-          />
-        </Field>
-      </div>
-    </div>
-  );
-  // Every section is open: its fields on the left, how it looks beside them.
-  const sections: {
-    id: string;
-    title: string;
-    about: string;
-    icon: LucideIcon;
-    views: View[];
-    body: React.ReactNode;
-    /** Several boxes in one section, instead of one around the body. */
-    cards?: { title: string; about: string; body: React.ReactNode }[];
-  }[] = [
-    {
-      id: 'workspace',
-      title: 'Workspace',
-      about: 'Name, logos and welcome message.',
-      icon: Building2,
-      views: ['workspace'],
-      body: ident,
-    },
-    {
-      id: 'colour',
-      title: 'Colour and charts',
-      about: 'Used for buttons, links, highlights, the sidebar and chart series.',
-      icon: BarChart3,
-      views: ['charts'],
-      body: null,
-      cards: [
-        {
-          title: 'Colour',
-          about: 'Used for buttons, links, highlights and the sidebar.',
-          body: colourPart,
-        },
-        { title: 'Charts', about: 'The colours of chart series.', body: chartsPart },
-      ],
-    },
-    {
-      id: 'signin',
-      title: 'Sign-in page',
-      about: 'What people see before they sign in.',
-      icon: LogIn,
-      views: ['signin'],
-      body: signinPart,
-    },
-    {
-      id: 'tab',
-      title: 'Browser and help',
-      about: 'The browser tab, the phone toolbar, and the help button.',
-      icon: AppWindow,
-      views: ['tab'],
-      body: tabPart,
-    },
-    {
-      id: 'public',
-      title: 'Public pages',
-      about: 'Pages anyone can open: the credit and footer at the bottom.',
-      icon: Globe,
-      views: ['tab'],
-      body: publicPart,
-    },
-  ];
-  const layoutC = (
-    <VerticalTabs
-      label="Branding"
-      value={section}
-      onChange={setSection}
-      tabs={sections.map((x) => ({ id: x.id, label: x.title, icon: x.icon }))}
-    >
-      {sections
-        .filter((s) => s.id === section)
-        .map((s) => (
-          <section key={s.id} id={s.id} className="max-w-4xl space-y-6">
-            {(s.cards ?? [{ title: s.title, about: s.about, body: s.body }]).map((c) => (
-              <BrandCard key={c.title} title={c.title} text={c.about}>
-                {c.body}
-              </BrandCard>
-            ))}
-          </section>
-        ))}
-    </VerticalTabs>
-  );
+  // While a colour code is half typed, everything drawn with it keeps the saved colour.
+  const wholeColour = HEX.test(draft.primaryColor);
+  const primaryColor = wholeColour ? draft.primaryColor : ws.theme.primaryColor;
+
+  const chartColours = draft.chartColors.colors;
+  const setChartColours = (colors: string[]) => set('chartColors', { mode: 'custom', colors });
+  const palette =
+    ownPalette && draft.chartColors.mode === 'custom' ? 'custom' : paletteId(draft.chartColors);
+  const setPalette = (id: string) => {
+    setOwnPalette(id === 'custom');
+    if (id === 'standard' || id === 'brand')
+      return set('chartColors', { mode: id, colors: chartColours });
+    setChartColours(
+      PALETTES.find((p) => p.id === id)?.colors ??
+        (chartColours.length ? chartColours : STANDARD.slice(0, 4)),
+    );
+  };
+
   return (
     <>
       <PageHeader
@@ -1199,21 +614,20 @@ export function BrandingPage() {
         meta={<span>Make the workspace look like {ws.tenant.name}.</span>}
         actions={
           <>
-            <Button variant="secondary" icon={Eye} onClick={() => setPreviewing(true)}>
-              Preview
-            </Button>
             {dirty && (
               <Button variant="ghost" onClick={() => setDraft(ws.theme)}>
                 Discard changes
               </Button>
             )}
+            <Button variant="secondary" icon={Eye} onClick={() => setPreviewing(true)}>
+              Preview
+            </Button>
             <Button
-              icon={SaveIcon}
               onClick={() => save.mutate()}
               loading={save.isPending}
-              disabled={!dirty}
+              disabled={!dirty || !wholeColour}
             >
-              Save
+              Save changes
             </Button>
           </>
         }
@@ -1225,19 +639,298 @@ export function BrandingPage() {
         </div>
       )}
       <ErrorNotice error={save.error} />
-      {layoutC}
-      {chartEdit !== null && (
-        <ColourDialog
-          value={chartEdit >= 0 ? (draft.chartColors.colors[chartEdit] ?? '#0f62fe') : '#0f62fe'}
-          onPick={(c) => {
-            const cur = [...draft.chartColors.colors];
-            if (chartEdit >= 0) cur[chartEdit] = c;
-            else cur.push(c);
-            setChartColours(cur);
-          }}
-          onClose={() => setChartEdit(null)}
-        />
-      )}
+      <div className="max-w-6xl space-y-5">
+        <Section title="Workspace" description="Name, logos and welcome message.">
+          <SettingRow title="Workspace name" help={`Shown instead of “${ws.tenant.name}”`}>
+            <Input
+              aria-label="Workspace name"
+              value={draft.appName}
+              onChange={(e) => set('appName', e.target.value)}
+              placeholder={ws.tenant.name}
+              maxLength={40}
+            />
+          </SettingRow>
+          <SettingRow title="Welcome message" help="Shown on everyone’s home page">
+            <Textarea
+              aria-label="Welcome message"
+              rows={3}
+              value={draft.welcomeMessage}
+              onChange={(e) => set('welcomeMessage', e.target.value)}
+              placeholder="For example, who to contact for help"
+              maxLength={500}
+            />
+          </SettingRow>
+          <SettingRow
+            title="Logos"
+            help="In the sidebar and on sign-in. Without a dark one, the logo is used everywhere."
+          >
+            <div className="grid gap-3 sm:grid-cols-2">
+              <ImageField
+                fill
+                hideLabel
+                label="Logo"
+                intro="Logo"
+                value={draft.logo}
+                maxSize={256}
+                onChange={(v) => set('logo', v)}
+              />
+              <ImageField
+                fill
+                hideLabel
+                label="Dark logo"
+                intro="For dark backgrounds"
+                value={draft.logoDark}
+                maxSize={256}
+                onChange={(v) => set('logoDark', v)}
+              />
+            </div>
+          </SettingRow>
+        </Section>
+        <Section title="Colour" description="Used across the workspace.">
+          <SettingRow title="Brand colour" help="Buttons, links and highlights">
+            <ColourPicker
+              hideLabel
+              swatches={false}
+              label="Brand colour"
+              value={draft.primaryColor}
+              onChange={(c) => set('primaryColor', c)}
+            />
+            {!wholeColour && (
+              <p className="mt-1.5 text-xs text-red-700">
+                Use six letters or numbers, like #7ea6f4
+              </p>
+            )}
+          </SettingRow>
+          <SettingRow title="Sidebar" help="How the panel on the left looks">
+            <PictureCards
+              colour={primaryColor}
+              label="Sidebar style"
+              className="sm:grid-cols-3"
+              value={draft.sidebar}
+              onChange={(v) => set('sidebar', v)}
+              options={SIDEBARS.map(({ panel, ...o }) => ({
+                ...o,
+                picture: <SidebarPicture panel={panel} light={o.value === 'light'} />,
+              }))}
+            />
+          </SettingRow>
+        </Section>
+        <Section title="Charts" description="The colours dashboards use.">
+          <SettingRow title="Chart colours" help="Pick a set, or make your own">
+            <PictureCards
+              colour={primaryColor}
+              label="Chart colours"
+              className="grid-cols-2 sm:grid-cols-3"
+              value={palette}
+              onChange={setPalette}
+              options={PALETTES.map((p) => {
+                const colours =
+                  p.colors ?? (p.id === 'brand' ? brandRange(primaryColor) : chartColours);
+                return {
+                  value: p.id,
+                  label: p.label,
+                  text: p.note,
+                  picture: (
+                    <span className="flex h-6">
+                      {(colours.length ? colours : ['#d4d4d8']).slice(0, 8).map((c, i) => (
+                        <i key={i} className="block flex-1" style={{ background: c }} />
+                      ))}
+                    </span>
+                  ),
+                };
+              })}
+            />
+          </SettingRow>
+          {palette === 'custom' && (
+            <SettingRow title="Your colours" help="Up to 8, in the order charts use them">
+              <div className="flex flex-wrap items-center gap-2">
+                {chartColours.map((c, i) => (
+                  <span
+                    key={i}
+                    className="flex h-10 items-center gap-1 border border-zinc-300 bg-snow ps-1.5 pe-1"
+                  >
+                    <ColourPopover
+                      label={`Change colour ${i + 1}`}
+                      value={c}
+                      onChange={(v) =>
+                        setChartColours(chartColours.map((x, j) => (j === i ? v : x)))
+                      }
+                    />
+                    <button
+                      type="button"
+                      aria-label={`Remove colour ${i + 1}`}
+                      title="Remove"
+                      onClick={() => setChartColours(chartColours.filter((_, j) => j !== i))}
+                      className="p-1 text-zinc-500 hover:text-red-700"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  </span>
+                ))}
+                {chartColours.length < 8 && (
+                  <Button
+                    variant="secondary"
+                    icon={Plus}
+                    className="h-10!"
+                    onClick={() =>
+                      setChartColours([
+                        ...chartColours,
+                        STANDARD.find((c) => !chartColours.includes(c)) ?? STANDARD[0]!,
+                      ])
+                    }
+                  >
+                    Add
+                  </Button>
+                )}
+              </div>
+              {!chartColours.length && (
+                <p className="mt-1.5 text-xs text-zinc-500">
+                  With no colours here, charts use the standard set.
+                </p>
+              )}
+            </SettingRow>
+          )}
+        </Section>
+        <Section title="Sign-in page" description="What people see before they sign in.">
+          <SettingRow title="Background" help="Behind the sign-in card">
+            <PictureCards
+              colour={primaryColor}
+              label="Sign-in background"
+              className="grid-cols-2 sm:grid-cols-4"
+              value={draft.signin.background}
+              onChange={(background) => setSignin({ background })}
+              options={BACKGROUNDS.map(([value, label, text, cls]) => ({
+                value,
+                label,
+                text,
+                picture: (
+                  <span className={cx('flex h-16 items-center justify-center', cls)}>
+                    <span className="w-12 space-y-1 border border-zinc-200 bg-snow p-1.5">
+                      <i className="mx-auto block size-2.5 bg-accent-600" />
+                      <i className="block h-1 bg-zinc-200" />
+                      <i className="block h-2 bg-accent-600" />
+                    </span>
+                  </span>
+                ),
+              }))}
+            />
+          </SettingRow>
+          <SettingRow title="Tagline" help="The line under the name">
+            <Input
+              aria-label="Tagline"
+              value={draft.signin.tagline}
+              maxLength={80}
+              placeholder="For example, Ministry of Health"
+              onChange={(e) => setSignin({ tagline: e.target.value })}
+            />
+          </SettingRow>
+          <YesNo
+            title="Terms and privacy"
+            help="Where the links under the card go"
+            checked={draft.signin.ownLinks}
+            onChange={(ownLinks) => setSignin({ ownLinks })}
+            yes={{ label: 'My own links', text: 'Open your own pages.', icon: Link }}
+            no={{
+              label: 'Standard links',
+              text: 'Open the platform’s terms and privacy pages.',
+              icon: ShieldCheck,
+            }}
+          />
+          {draft.signin.ownLinks && (
+            <>
+              <SettingRow title="Terms link" help="Leave empty to hide it">
+                <Input
+                  aria-label="Terms link"
+                  icon={FileText}
+                  placeholder="https://example.org/terms"
+                  value={draft.signin.termsUrl}
+                  onChange={(e) => setSignin({ termsUrl: e.target.value.trim() })}
+                />
+              </SettingRow>
+              <SettingRow title="Privacy link" help="Leave empty to hide it">
+                <Input
+                  aria-label="Privacy link"
+                  icon={ShieldCheck}
+                  placeholder="https://example.org/privacy"
+                  value={draft.signin.privacyUrl}
+                  onChange={(e) => setSignin({ privacyUrl: e.target.value.trim() })}
+                />
+              </SettingRow>
+            </>
+          )}
+        </Section>
+        <Section title="Browser" description="The browser tab, and the top bar on phones.">
+          <SettingRow title="Tab title" help="Shown after the page name">
+            <Input
+              aria-label="Tab title"
+              value={draft.tabTitle}
+              maxLength={40}
+              onChange={(e) => set('tabTitle', e.target.value)}
+              placeholder={name}
+            />
+          </SettingRow>
+          <SettingRow title="Tab icons" help="Without them, the logo is used">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <ImageField
+                fill
+                hideLabel
+                label="Tab icon"
+                intro="Icon"
+                value={draft.favicon}
+                maxSize={128}
+                onChange={(v) => set('favicon', v)}
+              />
+              <ImageField
+                fill
+                hideLabel
+                label="Tab icon, dark"
+                intro="For dark browsers"
+                value={draft.faviconDark}
+                maxSize={128}
+                onChange={(v) => set('faviconDark', v)}
+              />
+            </div>
+          </SettingRow>
+          <YesNo
+            title="Phone toolbar"
+            help="The browser’s top bar on phones"
+            checked={draft.toolbarColour}
+            onChange={(v) => set('toolbarColour', v)}
+            yes={{ label: 'Brand colour', text: 'Filled with your colour.', icon: Smartphone }}
+            no={{ label: 'Standard', text: 'The browser’s own colour.', icon: Smartphone }}
+          />
+        </Section>
+        <Section title="Help button" description="Which corner it sits in.">
+          <SettingRow title="In the workspace" help="For people who are signed in">
+            <ChoiceSelect
+              label="Help button in the workspace"
+              value={draft.platformHelpPosition ?? draft.helpPosition}
+              options={CORNERS}
+              onChange={(v) => set('platformHelpPosition', v)}
+            />
+          </SettingRow>
+          <SettingRow title="On public pages" help="Also the portal and embedded windows">
+            <ChoiceSelect
+              label="Help button on public pages"
+              value={draft.helpPosition}
+              options={CORNERS}
+              onChange={(v) => set('helpPosition', v)}
+            />
+          </SettingRow>
+        </Section>
+        <Section title="Public pages" description="Pages anyone can open.">
+          <SettingRow title="Footer text" help="Shown next to “Powered by Grids”">
+            <Input
+              aria-label="Footer text"
+              icon={PanelBottom}
+              value={draft.publicPages.footer}
+              maxLength={200}
+              placeholder={`For example, © ${name}`}
+              onChange={(e) => set('publicPages', { ...draft.publicPages, footer: e.target.value })}
+            />
+          </SettingRow>
+        </Section>
+      </div>
       {previewing && (
         <Dialog
           open
@@ -1258,18 +951,16 @@ export function BrandingPage() {
             ).map(([v, title]) => (
               <section key={v}>
                 <h3 className="mb-2 text-sm font-semibold">{title}</h3>
-                <BrandPreview draft={draft} view={v} name={name} tenantName={ws.tenant.name} />
+                <BrandPreview
+                  draft={{ ...draft, primaryColor }}
+                  view={v}
+                  name={name}
+                  tenantName={ws.tenant.name}
+                />
               </section>
             ))}
           </div>
         </Dialog>
-      )}
-      {picking && (
-        <ColourDialog
-          value={draft.primaryColor}
-          onPick={(c) => set('primaryColor', c)}
-          onClose={() => setPicking(false)}
-        />
       )}
     </>
   );

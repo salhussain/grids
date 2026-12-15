@@ -59,7 +59,7 @@ export async function types(tx: Tx, c: TemplateCtx, list: TypeIn[]) {
         name: t.name,
         plural: t.plural,
         icon: t.icon,
-        color: t.color,
+        color: t.color ?? '#0f62fe',
         geometry: t.geometry,
         marker: JSON.stringify(t.marker),
         attributes: JSON.stringify(t.attributes),

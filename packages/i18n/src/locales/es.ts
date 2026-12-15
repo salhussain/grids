@@ -159,7 +159,7 @@ const es: Catalog = {
       settings: 'Configuración',
       help: 'Ayuda',
       home: 'Inicio',
-      myWork: 'Mi trabajo',
+      myWork: 'Mis tareas',
       people: 'Personas',
       structure: 'Estructura',
       entityTypes: 'Tipos de entidad',

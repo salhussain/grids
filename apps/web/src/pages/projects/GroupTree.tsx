@@ -87,7 +87,7 @@ export function GroupTree({
   };
   return (
     <>
-      <SectionHead title={title} description={description} actions={canEdit ? <Button size="sm" icon={Plus} onClick={() => setEditing({ name: '', parentId: null })}>Add group</Button> : undefined} />
+      <SectionHead title={title} description={description} actions={canEdit ? <Button icon={Plus} onClick={() => setEditing({ name: '', parentId: null })}>Add group</Button> : undefined} />
       <ErrorNotice error={error} />
       {!rows.length ? (
         <EmptyState
@@ -151,7 +151,7 @@ export function GroupTree({
                 label="Inside"
                 value={editing.parentId ?? 'top'}
                 onChange={(v) => setEditing({ ...editing, parentId: v === 'top' ? null : v })}
-                options={[{ value: 'top', label: 'Top level' }, ...rows.filter((r) => !below(editing.id).has(r.id)).map((r) => ({ value: r.id, label: r.path }))]}
+                options={[{ value: 'top', label: 'Root' }, ...rows.filter((r) => !below(editing.id).has(r.id)).map((r) => ({ value: r.id, label: r.path }))]}
               />
             </Field>
           </div>

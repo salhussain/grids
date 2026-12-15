@@ -2,27 +2,23 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import type { LinkedTicket, TicketDetail, TicketLinkKind } from '@grids/schema';
 import { Button, Dialog, Input, Listbox, cx, useToast } from '@grids/ui';
-import {
-  ArrowDownToLine,
-  CornerDownRight,
-  Link2,
-  Network,
-  OctagonX,
-  Plus,
-  Search,
-  X,
-} from 'lucide-react';
-import { useState } from 'react';
+import { CalendarDays, ChevronDown, Link2, Plus, Search, X } from 'lucide-react';
+import { useState, type ComponentType } from 'react';
 import { api } from '../../api';
-import { PriorityIcon, StageDot } from './shared';
+import { Avatar, PriorityIcon, StageDot } from './shared';
+import { CreateRelated } from './TicketMenu';
+import { RELATION_ICON } from './relationIcons';
 
-const KINDS: { id: TicketLinkKind; label: string; icon: typeof Link2 }[] = [
-  { id: 'sub', label: 'Sub-issue', icon: CornerDownRight },
-  { id: 'parent', label: 'Parent', icon: ArrowDownToLine },
-  { id: 'blocked_by', label: 'Blocked by', icon: OctagonX },
-  { id: 'blocks', label: 'Blocking', icon: OctagonX },
-  { id: 'related', label: 'Related', icon: Link2 },
-];
+const KINDS: { id: TicketLinkKind; label: string; icon: ComponentType<{ className?: string }> }[] =
+  [
+    { id: 'sub', label: 'Sub-issue', icon: RELATION_ICON.sub },
+    { id: 'parent', label: 'Parent', icon: RELATION_ICON.parent },
+    { id: 'blocked_by', label: 'Blocked by', icon: RELATION_ICON.blocked_by },
+    { id: 'blocks', label: 'Blocking', icon: RELATION_ICON.blocks },
+    { id: 'related', label: 'Related', icon: RELATION_ICON.related },
+    { id: 'duplicate_of', label: 'Duplicate of', icon: RELATION_ICON.duplicate_of },
+    { id: 'duplicate', label: 'Duplicated by', icon: RELATION_ICON.duplicate },
+  ];
 
 /** A linked ticket as one line: its stage, number and subject; opens it. */
 function Line({
@@ -99,6 +95,8 @@ export function LinkDialog({
     ...t.links.related.map((x) => x.id),
     ...t.links.blocks.map((x) => x.id),
     ...t.links.blockedBy.map((x) => x.id),
+    t.links.duplicateOf?.id,
+    ...t.links.duplicates.map((x) => x.id),
   ]);
   const add = useMutation({
     mutationFn: (ticketId: string) => api.linkTicket(tenantId, t.id, { kind, ticketId }),
@@ -158,6 +156,89 @@ export function LinkDialog({
   );
 }
 
+/** How far along the sub-issues are, as a ring that closes. */
+function Ring({ done, total }: { done: number; total: number }) {
+  return (
+    <svg viewBox="0 0 16 16" className="size-3.5 -rotate-90" aria-hidden>
+      <circle cx="8" cy="8" r="6" fill="none" strokeWidth="2.5" className="stroke-zinc-200" />
+      <circle
+        cx="8"
+        cy="8"
+        r="6"
+        fill="none"
+        strokeWidth="2.5"
+        pathLength={100}
+        strokeDasharray={`${(done / total) * 100} 100`}
+        className={done === total ? 'stroke-emerald-500' : 'stroke-accent-600'}
+      />
+    </svg>
+  );
+}
+
+const pill = 'inline-flex shrink-0 items-center gap-1 px-1 text-xs text-zinc-500';
+
+/** One sub-issue: its stage and subject, then its number, due date and who has it. */
+function SubRow({
+  tenantId,
+  s,
+  onRemove,
+}: {
+  tenantId: string;
+  s: LinkedTicket;
+  onRemove?: () => void;
+}) {
+  const finished = s.stage?.kind === 'done';
+  return (
+    <li className="group relative flex items-center rounded-md hover:bg-zinc-50">
+      <Link
+        to="/o/$tenantId/support/$ticketId"
+        params={{ tenantId, ticketId: s.id }}
+        className="flex min-w-0 flex-1 items-center gap-2.5 py-1.5 ps-7 pe-2 text-sm"
+      >
+        <StageDot kind={s.stage?.kind ?? 'open'} stageKey={s.stage?.key} />
+        <span className={cx('min-w-0 flex-1 truncate font-semibold', finished && 'text-zinc-500')}>
+          {s.subject}
+        </span>
+        {(s.priority === 'urgent' || s.priority === 'high') && (
+          <span className={pill} title={`Priority: ${s.priority}`}>
+            <PriorityIcon priority={s.priority} />
+          </span>
+        )}
+        {s.dueDate && (
+          <span className={pill} title="Due date">
+            <CalendarDays className="size-3" />
+            {new Date(`${s.dueDate}T00:00`).toLocaleDateString(undefined, {
+              day: 'numeric',
+              month: 'short',
+            })}
+          </span>
+        )}
+        <span className={cx(pill, 'font-mono max-sm:hidden')}>#{s.number}</span>
+        {s.assignee ? (
+          <span title={s.assignee} className="flex">
+            <Avatar name={s.assignee} size={20} />
+          </span>
+        ) : (
+          <span
+            title="Unassigned"
+            className="size-5 shrink-0 rounded-full border border-dashed border-zinc-300"
+          />
+        )}
+      </Link>
+      {onRemove && (
+        <button
+          type="button"
+          aria-label={`Unlink #${s.number}`}
+          onClick={onRemove}
+          className="absolute start-full p-1 text-zinc-400 opacity-0 group-hover:opacity-100 hover:text-red-700 focus-visible:opacity-100"
+        >
+          <X className="size-3.5" />
+        </button>
+      )}
+    </li>
+  );
+}
+
 /** Sub-issues under the description, with how many are done. */
 export function SubIssues({
   tenantId,
@@ -170,7 +251,8 @@ export function SubIssues({
   editable: boolean;
   onChange(d: TicketDetail): void;
 }) {
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState<'new' | 'existing' | null>(null);
+  const [shown, setShown] = useState(true);
   const un = useMutation({
     mutationFn: (id: string) => api.unlinkTicket(tenantId, t.id, id),
     onSuccess: onChange,
@@ -178,54 +260,80 @@ export function SubIssues({
   const subs = t.links.subs;
   if (!subs.length && !editable) return null;
   const done = subs.filter((s) => s.stage?.kind === 'done').length;
+  const tool =
+    'flex size-7 items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-100 hover:text-ink';
   return (
     <section aria-label="Sub-issues">
-      <div className="mb-1 flex items-center gap-2">
-        <h2 className="flex items-center gap-2 text-sm font-medium text-zinc-500">
-          <Network className="size-4" /> Sub-issues{' '}
-          {subs.length > 0 && (
-            <span className="num text-zinc-400">
-              {done}/{subs.length}
-            </span>
-          )}
+      <div className="mb-1 flex items-center gap-3 ps-2 pe-1">
+        <h2>
+          <button
+            type="button"
+            aria-expanded={shown}
+            onClick={() => setShown(!shown)}
+            className="flex items-center gap-1.5 text-sm font-medium text-zinc-600 hover:text-ink"
+          >
+            <ChevronDown className={cx('size-3.5 transition-transform', !shown && '-rotate-90')} />
+            Sub-issues
+          </button>
         </h2>
         {subs.length > 0 && (
-          <span className="h-1.5 w-24 overflow-hidden rounded-full bg-zinc-200" aria-hidden>
-            <span
-              className="block h-full rounded-full bg-emerald-500"
-              style={{ width: `${(done / subs.length) * 100}%` }}
-            />
+          <span className="flex items-center gap-1.5 text-xs text-zinc-500" title="Done">
+            <Ring done={done} total={subs.length} />
+            <span className="num">
+              {done}/{subs.length}
+            </span>
           </span>
         )}
         {editable && (
-          <button
-            type="button"
-            aria-label="Add a sub-issue"
-            onClick={() => setAdding(true)}
-            className="ms-auto p-1 text-zinc-500 hover:bg-zinc-100 hover:text-ink"
-          >
-            <Plus className="size-4" />
-          </button>
+          <div className="ms-auto flex items-center gap-1.5">
+            <button
+              type="button"
+              aria-label="Link an existing ticket as a sub-issue"
+              title="Link an existing ticket"
+              onClick={() => setAdding('existing')}
+              className={tool}
+            >
+              <Link2 className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label="Create a sub-issue"
+              title="Create a sub-issue"
+              onClick={() => (setShown(true), setAdding('new'))}
+              className={tool}
+            >
+              <Plus className="size-3.5" />
+            </button>
+          </div>
         )}
       </div>
-      {subs.length > 0 && (
+      {shown && subs.length > 0 && (
         <ul>
           {subs.map((s) => (
-            <Line
+            <SubRow
               key={s.id}
               tenantId={tenantId}
-              t={s}
+              s={s}
               onRemove={editable ? () => un.mutate(s.linkId) : undefined}
             />
           ))}
         </ul>
       )}
-      {adding && (
+      {adding === 'existing' && (
         <LinkDialog
           tenantId={tenantId}
           t={t}
           kind="sub"
-          onClose={() => setAdding(false)}
+          onClose={() => setAdding(null)}
+          onChange={onChange}
+        />
+      )}
+      {adding === 'new' && (
+        <CreateRelated
+          tenantId={tenantId}
+          from={t}
+          kind="sub"
+          onClose={() => setAdding(null)}
           onChange={onChange}
         />
       )}
@@ -251,11 +359,21 @@ export function Relations({
     onSuccess: onChange,
   });
   const l = t.links;
-  const groups: { title: string; icon: typeof Link2; items: LinkedTicket[] }[] = [
-    { title: 'Parent', icon: ArrowDownToLine, items: l.parent ? [l.parent] : [] },
-    { title: 'Blocked by', icon: OctagonX, items: l.blockedBy },
-    { title: 'Blocking', icon: OctagonX, items: l.blocks },
-    { title: 'Related', icon: Link2, items: l.related },
+  const groups: {
+    title: string;
+    icon: ComponentType<{ className?: string }>;
+    items: LinkedTicket[];
+  }[] = [
+    { title: 'Parent', icon: RELATION_ICON.parent, items: l.parent ? [l.parent] : [] },
+    { title: 'Blocked by', icon: RELATION_ICON.blocked_by, items: l.blockedBy },
+    { title: 'Blocking', icon: RELATION_ICON.blocks, items: l.blocks },
+    { title: 'Related', icon: RELATION_ICON.related, items: l.related },
+    {
+      title: 'Duplicate of',
+      icon: RELATION_ICON.duplicate_of,
+      items: l.duplicateOf ? [l.duplicateOf] : [],
+    },
+    { title: 'Duplicated by', icon: RELATION_ICON.duplicate, items: l.duplicates },
   ].filter((g) => g.items.length);
   if (!groups.length && !editable) return null;
   return (

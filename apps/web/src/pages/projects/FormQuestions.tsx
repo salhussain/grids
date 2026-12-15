@@ -726,7 +726,7 @@ export function BuildTab({ formKey, def, setDef, sel, setSel, subjectTypeKey, st
       {/* The form */}
       <div className="min-h-0 min-w-0 space-y-3 overflow-y-auto p-5 sm:p-6">
         <div className="border border-zinc-200 bg-snow px-5 py-4">
-          <input aria-label="Form title" value={def.title} onChange={(e) => setDef({ ...def, title: e.target.value })} className="w-full bg-transparent text-lg font-semibold tracking-tight outline-none" />
+          <input aria-label="Form title" placeholder="Form name" value={def.title} onChange={(e) => setDef({ ...def, title: e.target.value })} className="w-full bg-transparent text-lg font-semibold tracking-tight outline-none placeholder:text-zinc-300" />
           <input
             aria-label="Form description"
             value={def.description}
@@ -1678,6 +1678,7 @@ function NewIndicatorDialog({ q, taken, onClose, onCreated }: { q: Question; tak
     <Dialog
       open
       onClose={onClose}
+      wide
       title="New indicator"
       description="What this question's answers are counted as, over time."
       footer={

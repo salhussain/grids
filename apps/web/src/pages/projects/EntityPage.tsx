@@ -477,7 +477,7 @@ export function EntityPage() {
       {tab === 'data' && !x.latest.length && (
         <Card icon={Activity} title="Latest values" text="The most recent reading of each indicator. Pick one to see it over time.">
           <EmptyState icon={Activity} title="No readings yet">
-            Numbers recorded for this {x.type.name.toLowerCase()} by forms, jobs or the API appear here with their value and trend.
+            Numbers recorded for this {x.type.name.toLowerCase()} by forms, automations or the API appear here with their value and trend.
           </EmptyState>
         </Card>
       )}

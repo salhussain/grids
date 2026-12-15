@@ -38,6 +38,8 @@ services.workflow.start(Number(process.env.WORKFLOW_TICK_MS ?? 15_000), (msg, ex
 const settleAll = () => void Promise.all([services.access.syncAll(), services.usage.pushAllLimits(), services.billing.issueDueFeeInvoices()]).catch(() => undefined);
 settleAll();
 const accessTimer = setInterval(settleAll, Number(process.env.ACCESS_SYNC_MS ?? 300_000));
+// Ticket reminders people set for themselves go out within a minute of being due.
+const reminderTimer = setInterval(() => void services.support.sendDueReminders().catch(() => undefined), Number(process.env.REMINDER_TICK_MS ?? 60_000));
 
 const app = await buildApp({
   logger: true,
@@ -60,6 +62,7 @@ const app = await buildApp({
 
 const shutdown = async () => {
   clearInterval(accessTimer);
+  clearInterval(reminderTimer);
   await services.usage.flush().catch(() => undefined);
   services.workflow.stop();
   await app.close();

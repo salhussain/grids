@@ -14,15 +14,45 @@ export const WorkState = z.object({
   key: Key,
   label: z.string().trim().min(1).max(40),
   kind: z.enum(WORK_STATE_KINDS),
+  /** The mark drawn for it (a ring, a part-filled circle, a tick…); left out, it follows from the kind. */
+  icon: z.string().trim().min(1).max(40).optional(),
+  /** The colour of that mark; left out, the usual one for it. */
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
 });
 export type WorkState = z.infer<typeof WorkState>;
 export const DEFAULT_WORK_STATES: WorkState[] = [
   { key: 'new', label: 'New', kind: 'open' },
   { key: 'in_progress', label: 'In progress', kind: 'active' },
   { key: 'waiting', label: 'Waiting', kind: 'active' },
-  { key: 'resolved', label: 'Resolved', kind: 'done' },
+  { key: 'resolved', label: 'Completed', kind: 'done' },
   { key: 'closed', label: 'Closed', kind: 'done' },
 ];
+
+/** The type every project starts with, so that tasks can be added without setting anything up. */
+export const BUILT_IN_WORK_TYPE = {
+  key: 'task',
+  name: 'Form Submission',
+  description: 'Task to track form submission',
+  icon: 'list-checks',
+  color: '#0f62fe',
+  prefix: 'TSK',
+  states: [
+    { key: 'new', label: 'To do', kind: 'open' },
+    { key: 'done', label: 'Completed', kind: 'done' },
+    // Finished without being done; a repeating task still moves on to its next round.
+    { key: 'cancelled', label: 'Cancelled', kind: 'done', icon: 'cross' },
+  ] satisfies WorkState[],
+};
+
+/** How often a task comes round again: finishing it adds the next one. */
+export const WORK_REPEAT_UNITS = ['day', 'week', 'month', 'year'] as const;
+export const WorkRepeat = z.object({
+  every: z.number().int().min(1).max(365),
+  unit: z.enum(WORK_REPEAT_UNITS),
+  /** The last day a round may fall on; none repeats for good. */
+  until: z.iso.date().nullable().optional(),
+});
+export type WorkRepeat = z.infer<typeof WorkRepeat>;
 
 /** How long, in hours, a type allows for a first reply and for finishing, for each priority. A priority left out has no deadline. */
 const Hours = z.partialRecord(WorkPriority, z.number().min(0.25).max(24 * 365));
@@ -33,7 +63,7 @@ export const WorkTypeInput = z.object({
   key: Key,
   name: z.string().trim().min(1).max(60),
   description: z.string().trim().max(300).default(''),
-  icon: z.string().trim().max(40).default('ticket'),
+  icon: z.string().trim().max(40).default('list-checks'),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#0f62fe'),
   /** The letters before the number: TKT-12. */
   prefix: z.string().trim().toUpperCase().regex(/^[A-Z][A-Z0-9]{0,5}$/, 'One to six letters or digits, starting with a letter').default('W'),
@@ -44,12 +74,15 @@ export const WorkTypeInput = z.object({
     .default(DEFAULT_WORK_STATES)
     .superRefine((states, ctx) => {
       if (new Set(states.map((s) => s.key)).size !== states.length) ctx.addIssue({ code: 'custom', message: 'Two states share a key' });
-      if (!states.some((s) => s.kind === 'open')) ctx.addIssue({ code: 'custom', message: 'Needs a state for new work (kind "open")' });
-      if (!states.some((s) => s.kind === 'done')) ctx.addIssue({ code: 'custom', message: 'Needs a state for finished work (kind "done")' });
+      if (!states.some((s) => s.kind === 'open')) ctx.addIssue({ code: 'custom', message: 'Needs a state for new tasks (kind "open")' });
+      if (!states.some((s) => s.kind === 'done')) ctx.addIssue({ code: 'custom', message: 'Needs a state for finished tasks (kind "done")' });
     }),
   sla: WorkSla.default({ respondHours: {}, resolveHours: {} }),
 });
 export type WorkTypeInput = z.input<typeof WorkTypeInput>;
+
+/** The form a task asks for, and the type of place it is about (so the task's own place can be filled in). */
+const TaskForm = z.object({ key: z.string(), name: z.string(), subjectType: z.string().nullable() });
 
 export const WorkTypeDto = z.object({
   id: z.string(),
@@ -61,19 +94,28 @@ export const WorkTypeDto = z.object({
   prefix: z.string(),
   states: z.array(WorkState),
   sla: WorkSla,
+  /** The type every project starts with; it cannot be deleted. */
+  builtIn: z.boolean(),
   /** Items not yet finished. */
   openCount: z.number().int(),
+  /** Every round still to do: the open tasks, and the rounds their repeats add after them (to their last day, or for a year). */
+  upcomingCount: z.number().int(),
+  /** Items finished: completed or cancelled. */
+  closedCount: z.number().int(),
 });
 export type WorkTypeDto = z.infer<typeof WorkTypeDto>;
 
 export const WorkItemInput = z.object({
-  type: Key,
+  type: Key.default(BUILT_IN_WORK_TYPE.key),
   title: z.string().trim().min(1).max(200),
   description: z.string().trim().max(8000).default(''),
   priority: WorkPriority.default('normal'),
   assigneeId: z.uuid().nullable().default(null),
   entityId: z.uuid().nullable().default(null),
   dueAt: z.iso.datetime({ offset: true }).nullable().default(null),
+  /** The form to fill in; sending it finishes the task. */
+  form: Key.nullable().default(null),
+  repeat: WorkRepeat.nullable().default(null),
 });
 export type WorkItemInput = z.input<typeof WorkItemInput>;
 
@@ -86,30 +128,59 @@ export const WorkItemUpdate = z.object({
   assigneeId: z.uuid().nullable().optional(),
   entityId: z.uuid().nullable().optional(),
   dueAt: z.iso.datetime({ offset: true }).nullable().optional(),
+  form: Key.nullable().optional(),
+  repeat: WorkRepeat.nullable().optional(),
 });
 export type WorkItemUpdate = z.input<typeof WorkItemUpdate>;
 
-export const WorkComment = z.object({
-  body: z.string().trim().min(1).max(8000),
-  /** Kept among the team: not shown to the person who asked. */
-  internal: z.boolean().default(false),
-});
+export const WorkComment = z
+  .object({
+    body: z.string().trim().max(8000).default(''),
+    /** Kept among the team: not shown to the person who asked. An answer takes its comment's. */
+    internal: z.boolean().default(false),
+    /** The comment this answers. */
+    parentId: z.uuid().nullable().default(null),
+    /** Files uploaded for it. */
+    attachments: z.array(z.uuid()).max(5).default([]),
+  })
+  .refine((c) => c.body || c.attachments.length, { message: 'Write something or attach a file', path: ['body'] });
+
+/** Links another task: this one blocks it, or it blocks this one. */
+export const WorkLinkInput = z.object({ kind: z.enum(['blocks', 'blocked_by']), taskId: z.uuid() });
+export type WorkLinkInput = z.infer<typeof WorkLinkInput>;
+
+export const WorkCommentEdit = z.object({ body: z.string().trim().min(1).max(8000) });
+export const WorkReaction = z.object({ emoji: z.string().min(1).max(16), on: z.boolean() });
+export const WORK_FILE_MAX_BYTES = 8 * 1024 * 1024;
+export const WorkFileDto = z.object({ id: z.uuid(), name: z.string(), contentType: z.string(), size: z.number().int() });
+export type WorkFileDto = z.infer<typeof WorkFileDto>;
 export type WorkComment = z.input<typeof WorkComment>;
 
 export const WORK_SORTS = ['updated', 'created', 'due', 'priority'] as const;
+/** One value, or several separated by commas (any of them). */
+const anyOf = (item: z.ZodType) =>
+  z
+    .string()
+    .max(1000)
+    .refine((v) => v.split(',').every((x) => item.safeParse(x).success), 'Not a value this can be filtered by')
+    .optional();
 export const WorkQuery = z.object({
-  type: Key.optional(),
+  type: anyOf(Key),
   /** A state's key, or `open` (not finished) or `done` (finished). */
   state: z.string().max(40).optional(),
-  /** `me`, `none` (unassigned), or a person's id. */
-  assignee: z.union([z.literal('me'), z.literal('none'), z.uuid()]).optional(),
+  /** States' keys; narrows `state` further. */
+  stage: anyOf(Key),
+  /** `me`, `none` (unassigned), or people's ids. */
+  assignee: anyOf(z.union([z.literal('me'), z.literal('none'), z.uuid()])),
   /** `me`: what I asked for. */
   requester: z.literal('me').optional(),
   entityId: z.uuid().optional(),
-  priority: WorkPriority.optional(),
+  priority: anyOf(WorkPriority),
   q: z.string().trim().max(100).optional(),
   /** Past its due date or its deadline, and not finished. */
   overdue: z.stringbool().optional(),
+  /** Only tasks that come round again. */
+  repeats: z.stringbool().optional(),
   sort: z.enum(WORK_SORTS).default('updated'),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(5).max(100).default(25),
@@ -129,8 +200,13 @@ export const WorkItemDto = z.object({
   priority: WorkPriority,
   assignee: Person.nullable(),
   requester: z.object({ id: z.string().nullable(), name: z.string().nullable() }),
-  entity: z.object({ id: z.string(), code: z.string(), name: z.string() }).nullable(),
+  entity: z.object({ id: z.string(), code: z.string(), name: z.string(), type: z.string() }).nullable(),
+  /** The submission it was opened from. */
   submissionId: z.string().nullable(),
+  /** The form to fill in to finish it, and what was sent. */
+  form: TaskForm.nullable(),
+  resultSubmissionId: z.string().nullable(),
+  repeat: WorkRepeat.nullable(),
   dueAt: z.string().nullable(),
   respondBy: z.string().nullable(),
   resolveBy: z.string().nullable(),
@@ -154,10 +230,21 @@ export const WorkEventDto = z.object({
   body: z.string(),
   internal: z.boolean(),
   data: z.record(z.string(), z.unknown()),
+  parentId: z.string().nullable(),
+  attachments: z.array(WorkFileDto),
+  reactions: z.array(z.object({ emoji: z.string(), names: z.array(z.string()), mine: z.boolean() })),
+  editedAt: z.string().nullable(),
   createdAt: z.string(),
 });
 export type WorkEventDto = z.infer<typeof WorkEventDto>;
-export const WorkDetailDto = WorkItemDto.extend({ events: z.array(WorkEventDto) });
+/** Another task this one is linked to, as one line. */
+export const WorkLinkedTask = z.object({ linkId: z.string(), id: z.string(), ref: z.string(), title: z.string(), state: WorkState, priority: WorkPriority });
+export type WorkLinkedTask = z.infer<typeof WorkLinkedTask>;
+export const WorkDetailDto = WorkItemDto.extend({
+  events: z.array(WorkEventDto),
+  /** Tasks this one holds up, and tasks holding it up. */
+  links: z.object({ blocks: z.array(WorkLinkedTask), blockedBy: z.array(WorkLinkedTask) }),
+});
 export type WorkDetailDto = z.infer<typeof WorkDetailDto>;
 
 export const WorkPageDto = z.object({ items: z.array(WorkItemDto), total: z.number().int(), page: z.number().int(), pageSize: z.number().int() });
@@ -206,6 +293,10 @@ export const WorkScheduleInput = z
     meterAttribute: Key.nullable().default(null),
     meterEvery: z.number().positive().nullable().default(null),
     leadDays: z.number().int().min(0).max(365).default(0),
+    /** The form each task asks for. */
+    form: Key.nullable().default(null),
+    /** No round falls due after this day; none goes on for good. */
+    endsOn: z.iso.date().nullable().default(null),
     active: z.boolean().default(true),
   })
   .superRefine((v, ctx) => {
@@ -232,6 +323,8 @@ export const WorkScheduleDto = z.object({
   meterAttribute: z.string().nullable(),
   meterEvery: z.number().nullable(),
   leadDays: z.number(),
+  form: z.object({ key: z.string(), name: z.string() }).nullable(),
+  endsOn: z.string().nullable(),
   active: z.boolean(),
   /** How many places or things it is tracking, and the soonest date one falls due. */
   targets: z.number().int(),

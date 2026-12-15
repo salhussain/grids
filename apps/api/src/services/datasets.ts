@@ -1,9 +1,11 @@
+import type { AttributeDef } from '@grids/schema';
 import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import { columnType, runLocalQuery, runScript, type LocalTable, type QueryResult, type Row } from '@grids/data';
 import { isLiveSource, metricExpressionProblem, type Condition, type CatalogDto, type DatasetDto, FormDefinition, DatasetParam, DatasetSettings, DatasetSource, LocalSourcesDto, SqlResult, SqlRunInput } from '@grids/schema';
 import type { z } from 'zod';
 import { badRequest, HttpError, notFound } from '../errors.js';
+import { NOBODY, hiddenAttributes, withoutHidden } from './confidential.js';
 import { audit, type Actor, type ServiceContext } from './context.js';
 import type { ConnectionService } from './connections.js';
 import type { JobService } from './jobs.js';
@@ -191,7 +193,8 @@ export class DatasetService {
   private async entityColumns(tx: Tx, t: { id: string; attributes: unknown }): Promise<string[]> {
     const defined = ((t.attributes ?? []) as { key: string }[]).map((a) => a.key);
     const sample = await tx.selectFrom('entity').select('attributes').where('type_id', '=', t.id).orderBy('updated_at', 'desc').limit(50).execute();
-    return [...ENTITY_COLUMNS, ...new Set([...defined, ...sample.flatMap((e) => Object.keys(e.attributes))])];
+    const secret = new Set(((t.attributes ?? []) as AttributeDef[]).filter((a) => a.sensitive).map((a) => a.key));
+    return [...ENTITY_COLUMNS, ...new Set([...defined, ...sample.flatMap((e) => Object.keys(e.attributes))])].filter((c) => !secret.has(c));
   }
 
   /** Columns a source has even without rows. */
@@ -220,7 +223,7 @@ export class DatasetService {
     );
     if (!ds) throw notFound('Dataset');
     const source = ds.source as DatasetSource;
-    if (source.type === 'rows') throw badRequest('This dataset has no query', 'Its rows come from a job or an upload.');
+    if (source.type === 'rows') throw badRequest('This dataset has no query', 'Its rows come from an automation or an upload.');
     let result: QueryResult;
     try {
       const parameters = ((ds.settings as Partial<DatasetSettings>).parameters ?? []) as DatasetParam[];
@@ -532,6 +535,7 @@ export class DatasetService {
   private async entities(tx: Tx, projectId: string, typeKey: string): Promise<Row[]> {
     const type = await tx.selectFrom('entity_type').select('id').where('project_id', '=', projectId).where('key', '=', typeKey).executeTakeFirst();
     if (!type) throw badRequest(`Entity type ${typeKey} does not exist`);
+    const secret = (await hiddenAttributes(tx, projectId, NOBODY)).get(typeKey);
     const rows = await tx
       .selectFrom('entity as e')
       .leftJoin('entity as p', 'p.id', 'e.parent_id')
@@ -563,7 +567,7 @@ export class DatasetService {
       _geometry: r.geo,
       _created_at: r.created_at.toISOString(),
       _updated_at: r.updated_at.toISOString(),
-      ...r.attributes,
+      ...withoutHidden(r.attributes as Record<string, unknown>, secret),
     }));
   }
 

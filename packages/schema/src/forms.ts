@@ -759,6 +759,8 @@ export const SubmissionInput = z.object({
   answers: z.record(z.string(), z.unknown()),
   collectedAt: z.iso.datetime({ offset: true }),
   location: z.object({ lat: z.number().min(-90).max(90), lon: z.number().min(-180).max(180) }).nullable().default(null),
+  /** The task this answers: sending it finishes the task. */
+  taskId: z.uuid().nullable().default(null),
 });
 export type SubmissionInput = z.input<typeof SubmissionInput>;
 
@@ -881,7 +883,6 @@ export type InboxDto = z.infer<typeof InboxDto>;
 
 // ---------------------------------------------------------------- links for people without an account
 
-/** Question types that cannot be answered without an account (they read or store things in the project). */
 /** Question types people without an account cannot answer. None now: pictures, files and places work through a link too. */
 export const NOT_PUBLIC_TYPES: readonly string[] = [];
 

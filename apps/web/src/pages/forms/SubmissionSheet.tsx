@@ -30,7 +30,7 @@ import {
 } from './status';
 
 /** The colour of the project this was opened from: a window added to the page body would otherwise wear the workspace's. */
-function projectBrand(): React.CSSProperties | undefined {
+export function projectBrand(): React.CSSProperties | undefined {
   const scope = [...document.querySelectorAll('.brand-scope')].pop();
   if (!scope) return undefined;
   const look = getComputedStyle(scope);

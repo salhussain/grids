@@ -31,7 +31,7 @@ export function OverviewTab() {
   const submissions = (forms.data ?? []).reduce((n, f) => n + f.submissionCount, 0);
   const steps = [
     { done: (types.data?.length ?? 0) > 0, label: 'Define entity types', text: 'The kinds of things you track', to: 'types' },
-    { done: project.counts.entities > 0, label: 'Add entities', text: 'Create, import a CSV, or load with a job', to: 'entities' },
+    { done: project.counts.entities > 0, label: 'Add entities', text: 'Create, import a CSV, or load with an automation', to: 'entities' },
     { done: (elements.data?.length ?? 0) > 0 || (datasets.data?.length ?? 0) > 0, label: 'Set up data', text: 'Indicators or datasets', to: 'data' },
     { done: project.counts.dashboards > 0, label: 'Build a dashboard', text: 'KPIs, charts, maps and tables', to: 'dashboards' },
     { done: project.counts.forms > 0, label: 'Create a form', text: 'Collect data in the field', to: 'forms' },
@@ -45,7 +45,7 @@ export function OverviewTab() {
     { label: 'Submissions', value: submissions, sub: `${project.counts.forms} forms`, pending: !forms.data, icon: ClipboardList, to: 'submissions' },
     { label: 'Indicators', value: elements.data?.length ?? 0, sub: datasets.data ? `${datasets.data.length} datasets` : undefined, pending: !elements.data, icon: Sigma, to: 'data' },
     { label: 'Dashboards', value: project.counts.dashboards, icon: BarChart3, to: 'dashboards' },
-    { label: 'Jobs', value: project.counts.jobs, icon: Workflow, to: 'jobs' },
+    { label: 'Automations', value: project.counts.jobs, icon: Workflow, to: 'jobs' },
     { label: 'Members', value: project.counts.members, icon: UserCog, to: 'members' },
   ];
 

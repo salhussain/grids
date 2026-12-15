@@ -2,7 +2,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { ROOT_PARENT, type AttributeDef, type EntityDetail, type EntityTypeDto, type PointGeometry } from '@grids/schema';
 import { Button, DatePicker, Dialog, Empty, ErrorNotice, Field, Input, Listbox, Loading, Pagination, Select, Table, Td, Tag, Textarea, cx, relTime, usePagination, useToast, SectionHead, EmptyState } from '@grids/ui';
-import { Boxes, Check, Crosshair, Eraser, ChevronDown, Eye, EyeOff, ChevronRight, FileUp, Filter, Hash, LocateFixed, List, ListTree, Lock, MapPin, Network, Pencil, Plus, Search, Shapes, Tag as TagIcon, X, type LucideIcon } from 'lucide-react';
+import { Boxes, Check, Crosshair, Eraser, ChevronDown, Eye, EyeOff, ChevronRight, FileUp, Filter, LocateFixed, List, ListTree, Lock, MapPin, Pencil, Plus, Search, Shapes, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../../api';
@@ -16,8 +16,8 @@ export function useTypes() {
 }
 
 export const fmtAttr = (def: AttributeDef | undefined, v: unknown) => {
+  if (def?.hidden) return '••••••••';
   if (v === null || v === undefined || v === '') return '—';
-  if (def?.sensitive) return '••••••••';
   if (def?.type === 'boolean' || typeof v === 'boolean') return v ? 'Yes' : 'No';
   if (typeof v === 'number') return `${v.toLocaleString()}${def?.unit ? ` ${def.unit}` : ''}`;
   return String(v);
@@ -77,10 +77,10 @@ export function EntitiesTab() {
         actions={
           can('manager') && types.data.some((t) => !t.orgId) ? (
             <>
-              <Button size="sm" variant="secondary" icon={FileUp} onClick={() => setImporting(true)}>
+              <Button variant="secondary" icon={FileUp} onClick={() => setImporting(true)}>
                 Import
               </Button>
-              <Button size="sm" icon={Plus} onClick={() => setAdding(true)}>
+              <Button icon={Plus} onClick={() => setAdding(true)}>
                 Add
               </Button>
             </>
@@ -231,7 +231,7 @@ function AttributeInput({ def, value, onChange }: { def: AttributeDef; value: un
       );
     case 'number':
     case 'integer':
-      return <Input {...common} type="number" step={def.type === 'integer' ? 1 : 'any'} value={(value as number) ?? ''} onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))} />;
+      return <Input {...common} type="number" min={def.min} max={def.max} step={def.type === 'integer' ? 1 : 'any'} value={(value as number) ?? ''} onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))} />;
     case 'date':
       return <DatePicker aria-label={common['aria-label']} value={(value as string) ?? ''} onChange={(d) => onChange(d || null)} />;
     default:
@@ -278,20 +278,12 @@ export function useProjectEntityOps(): EntityOps {
   };
 }
 
-/** A section of a form window: a header with an icon, a title and a line of help, then the fields. */
-function Part({ icon: I, title, text, children }: { icon: LucideIcon; title: string; text?: string; children: React.ReactNode }) {
+/** A group of fields in the entity form, set off from the ones above by a rule and a small heading. */
+function Part({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <section className="border border-zinc-200 bg-snow">
-      <header className="flex items-center gap-3 border-b border-zinc-100 bg-zinc-50 px-4 py-3">
-        <span className="flex size-8 shrink-0 items-center justify-center bg-accent-50 text-accent-700">
-          <I className="size-4" strokeWidth={1.75} />
-        </span>
-        <div className="min-w-0">
-          <h3 className="text-sm font-semibold">{title}</h3>
-          {text && <p className="text-xs text-zinc-500">{text}</p>}
-        </div>
-      </header>
-      <div className="space-y-4 p-4">{children}</div>
+    <section className="space-y-4 border-t border-zinc-200 pt-5">
+      <h3 className="text-sm font-semibold">{title}</h3>
+      {children}
     </section>
   );
 }
@@ -331,7 +323,6 @@ export function EntityForm({ types, defaultType, entity, onClose, ops }: { types
       const loc = located ? location() : {};
       return entity
         ? ops.update(entity.id, {
-            code,
             name,
             attributes: attrs,
             parentId: parent?.id ?? null,
@@ -358,13 +349,13 @@ export function EntityForm({ types, defaultType, entity, onClose, ops }: { types
       open
       onClose={onClose}
       title={entity ? `Edit ${entity.name}` : `Add ${type.name.toLowerCase()}`}
-      description={entity ? `${type.name} · ${entity.code}` : `Adds a ${type.name.toLowerCase()} to the project. Only the code and name are needed.`}
+      description={entity ? `${type.name} · ${entity.code}` : undefined}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={() => save.mutate()} loading={save.isPending} disabled={!code || !name}>
+          <Button onClick={() => save.mutate()} loading={save.isPending} disabled={!code.trim() || !name.trim()}>
             {entity ? 'Save' : `Add ${type.name.toLowerCase()}`}
           </Button>
         </>
@@ -372,47 +363,40 @@ export function EntityForm({ types, defaultType, entity, onClose, ops }: { types
     >
       <div className="space-y-5">
         <ErrorNotice error={save.error} />
-        <Part icon={Shapes} title="What it is" text="Its kind, a code and a name">
-          <div className="space-y-4">
-            {!entity && (
-              <Field label="Type" intro="The kind of thing">
-                <Listbox
-                  label="Type"
-                  value={typeKey}
-                  options={types.map((t) => ({ value: t.key, label: t.name, icon: iconOf(t.icon) }))}
-                  onChange={(k) => {
-                    setTypeKey(k);
-                    setAttrs(defaultsOf(types.find((t) => t.key === k)!));
-                  }}
-                />
-              </Field>
-            )}
-            <Field label="Code" required intro="Unique within the type">
-              <Input icon={Hash} value={code} onChange={(e) => setCode(e.target.value)} />
-            </Field>
-            <Field label="Name" required intro="Shown on maps and lists">
-              <Input icon={TagIcon} value={name} onChange={(e) => setName(e.target.value)} />
-            </Field>
-          </div>
-        </Part>
-        {type.parentTypes.some((t) => t !== ROOT_PARENT) && (
-          <Part icon={Network} title="Where it sits" text="What it belongs under">
-            <ParentPicker parentTypes={type.parentTypes} value={parent} onChange={setParent} ops={ops} />
-          </Part>
+        {!entity && types.length > 1 && (
+          <Field label="Type">
+            <Listbox
+              label="Type"
+              value={typeKey}
+              options={types.map((t) => ({ value: t.key, label: t.name, icon: iconOf(t.icon) }))}
+              onChange={(k) => {
+                setTypeKey(k);
+                setAttrs(defaultsOf(types.find((t) => t.key === k)!));
+              }}
+            />
+          </Field>
         )}
+        <Field label="Name" required>
+          <Input value={name} maxLength={200} onChange={(e) => setName(e.target.value)} />
+        </Field>
+        {/* Imports and jobs find an entity by its code, so it is chosen once; when editing, the header shows it. */}
+        {!entity && (
+          <Field label="Code" required hint="A unique ID that imports and automations match on. It can’t be changed later.">
+            <Input value={code} maxLength={80} onChange={(e) => setCode(e.target.value)} />
+          </Field>
+        )}
+        {type.parentTypes.some((t) => t !== ROOT_PARENT) && <ParentPicker parentTypes={type.parentTypes} value={parent} onChange={setParent} ops={ops} />}
         {type.attributes.length > 0 && (
-          <Part icon={List} title={`${type.name} details`} text="What the project records">
-            <div className="space-y-4">
-              {type.attributes.map((a) => (
-                <Field key={a.key} label={`${a.label}${a.unit ? ` (${a.unit})` : ''}`} required={a.required}>
-                  <AttributeInput def={a} value={attrs[a.key]} onChange={(v) => setAttrs({ ...attrs, [a.key]: v })} />
-                </Field>
-              ))}
-            </div>
+          <Part title="Details">
+            {type.attributes.map((a) => (
+              <Field key={a.key} label={`${a.label}${a.unit ? ` (${a.unit})` : ''}`} required={a.required}>
+                <AttributeInput def={a} value={attrs[a.key]} onChange={(v) => setAttrs({ ...attrs, [a.key]: v })} />
+              </Field>
+            ))}
           </Part>
         )}
         {located && (
-          <Part icon={MapPin} title="Location" text="Where it is on the map">
+          <Part title="Location">
             <LocationFields
               boundaryFirst={type.geometry === 'polygon' || type.geometry === 'line' || !!shape}
               boundary={boundary}

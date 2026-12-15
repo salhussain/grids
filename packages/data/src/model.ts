@@ -306,7 +306,7 @@ export async function writeObservations(
     ).map((e) => [e.ref, e]),
   );
   const unknown = [...new Set(opts.items.map((i) => i.element))].filter((k) => !elements.has(k));
-  if (unknown.length) throw new DataError(`Unknown data element(s): ${unknown.join(', ')}`, 422);
+  if (unknown.length) throw new DataError(`Unknown indicator(s): ${unknown.join(', ')}`, 422);
 
   // Last value wins for the same (entity, element, time) within a batch.
   const rows = new Map<string, { entity_id: string; element_id: string; at: Date; value_num: number | null; value_text: string | null }>();

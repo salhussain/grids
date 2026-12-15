@@ -270,7 +270,7 @@ function GroupDialog({ group, parentId, groups, onClose, onDeleted }: { group: F
         </Field>
         <Field label="Inside">
           <Select value={parent} onChange={(e) => setParent(e.target.value)}>
-            <option value="">Top level of the menu</option>
+            <option value="">Root</option>
             {options.map(({ g, depth }) => (
               <option key={g.id} value={g.id}>
                 {'  '.repeat(depth * 2)}

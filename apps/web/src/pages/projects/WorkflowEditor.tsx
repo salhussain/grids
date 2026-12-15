@@ -1218,7 +1218,7 @@ function Inspector({
       )}
       {node.type === 'entity' && (
         <p className="text-sm text-zinc-600">
-          Writes every answer bound to an entity attribute or data element, as of this point in the
+          Writes every answer bound to an entity attribute or indicator, as of this point in the
           workflow.
         </p>
       )}

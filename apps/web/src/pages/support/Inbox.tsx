@@ -42,6 +42,7 @@ import {
   Star,
   Tag,
   UserRound,
+  Boxes,
   Volume2,
   VolumeX,
   X,
@@ -56,6 +57,8 @@ import {
   LabelChip,
   PRIORITY_LABEL,
   PriorityIcon,
+  TeamMark,
+  personIcon,
   dotIcon,
   priorityIcon,
   useHandlers,
@@ -67,7 +70,7 @@ import {
 
 type Tab = 'overview' | 'new' | 'active' | 'resolved' | 'favorites' | 'all';
 type View = 'everything' | 'mine' | 'unassigned' | 'help' | 'grids';
-type Group = 'none' | 'stage' | 'assignee' | 'project';
+type Group = 'none' | 'stage' | 'team' | 'assignee' | 'project';
 
 const VIEWS: { id: View; label: string; icon: typeof Inbox }[] = [
   { id: 'everything', label: 'Everything', icon: Inbox },
@@ -99,7 +102,7 @@ export function SupportPage() {
   const live = useLiveInterval();
   const id = ws.tenant.id;
   const manager = can('support.manage');
-  const [tab, setTab] = useState<Tab>('active');
+  const [tab, setTab] = useState<Tab>(manager ? 'overview' : 'active');
   const [view, setView] = useState<View>('everything');
   const [group, setGroup] = useState<Group>('none');
   const [q, setQ] = useState('');
@@ -143,6 +146,23 @@ export function SupportPage() {
           icon: stageIcon(s.kind, s.key),
         })),
       },
+      ...(manager && desk.data?.teams.length
+        ? [
+            {
+              id: 'team',
+              label: 'Team',
+              icon: Boxes,
+              options: [
+                { value: 'none', label: 'No team', icon: CircleDot },
+                ...desk.data.teams.map((x) => ({
+                  value: x.key,
+                  label: x.label,
+                  icon: dotIcon(x.color),
+                })),
+              ],
+            },
+          ]
+        : []),
       ...(manager
         ? [
             {
@@ -152,7 +172,11 @@ export function SupportPage() {
               options: [
                 { value: 'me', label: 'Me', icon: UserRound },
                 { value: 'none', label: 'Unassigned', icon: CircleDot },
-                ...(handlers.data ?? []).map((h) => ({ value: h.id, label: h.name })),
+                ...(handlers.data ?? []).map((h) => ({
+                  value: h.id,
+                  label: h.name,
+                  icon: personIcon(h.name),
+                })),
               ],
             },
           ]
@@ -257,22 +281,31 @@ export function SupportPage() {
       const k =
         group === 'stage'
           ? (r.stage?.key ?? 'none')
-          : group === 'project'
-            ? (r.sourceProject ?? 'none')
-            : (r.assignee?.id ?? 'none');
+          : group === 'team'
+            ? (r.team ?? 'none')
+            : group === 'project'
+              ? (r.sourceProject ?? 'none')
+              : (r.assignee?.id ?? 'none');
       by.set(k, [...(by.get(k) ?? []), r]);
     }
-    const order = group === 'stage' ? (desk.data?.stages.map((s) => s.key) ?? []) : [];
+    const order =
+      group === 'stage'
+        ? (desk.data?.stages.map((s) => s.key) ?? [])
+        : group === 'team'
+          ? (desk.data?.teams.map((x) => x.key) ?? [])
+          : [];
     const title = (k: string, rows: TicketSummary[]) =>
       group === 'stage'
         ? (rows[0]?.stage?.label ?? 'No stage')
-        : group === 'project'
-          ? k === 'none'
-            ? 'No project'
-            : projectName(k)
-          : k === 'none'
-            ? 'Unassigned'
-            : (rows[0]?.assignee?.name ?? 'Someone');
+        : group === 'team'
+          ? (desk.data?.teams.find((x) => x.key === k)?.label ?? 'No team')
+          : group === 'project'
+            ? k === 'none'
+              ? 'No project'
+              : projectName(k)
+            : k === 'none'
+              ? 'Unassigned'
+              : (rows[0]?.assignee?.name ?? 'Someone');
     return [...by.entries()]
       .sort(
         ([a], [b]) =>
@@ -421,6 +454,9 @@ export function SupportPage() {
                 { value: 'none' as Group, label: 'No grouping', icon: Rows3 },
                 { value: 'stage' as Group, label: 'Group by stage', icon: CircleDashed },
                 { value: 'project' as Group, label: 'Group by project', icon: FolderKanban },
+                ...(desk.data?.teams.length
+                  ? [{ value: 'team' as Group, label: 'Group by team', icon: Boxes }]
+                  : []),
                 ...(manager
                   ? [{ value: 'assignee' as Group, label: 'Group by assignee', icon: UserRound }]
                   : []),
@@ -515,6 +551,7 @@ export function SupportPage() {
                           const idx = flat.indexOf(r);
                           const active = idx === cursor;
                           const labels = labelsOf(desk.data, r.labels);
+                          const team = desk.data?.teams.find((x) => x.key === r.team);
                           return (
                             <li
                               key={r.id}
@@ -544,6 +581,11 @@ export function SupportPage() {
                                   >
                                     {r.subject}
                                   </span>
+                                  {team && (
+                                    <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-zinc-500">
+                                      <TeamMark color={team.color} /> {team.label}
+                                    </span>
+                                  )}
                                   {labels.slice(0, 3).map((l) => (
                                     <LabelChip key={l.key} label={l} />
                                   ))}

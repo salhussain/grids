@@ -6,10 +6,13 @@ import {
   type SupportLabel,
   type SupportSiteCheck,
   type SupportStage,
+  type SupportTeam,
+  type SupportTicketTemplate,
 } from '@grids/schema';
 import {
   Button,
   Dialog,
+  Empty,
   PageHeader,
   ErrorNotice,
   Field,
@@ -37,6 +40,7 @@ import {
   Lock,
   Pencil,
   CircleDashed,
+  LayoutTemplate,
   MessageSquareText,
   Plus,
   Search,
@@ -44,15 +48,37 @@ import {
   Settings2,
   Tag,
   Trash2,
+  Boxes,
+  UserRound,
+  Shapes,
+  Lightbulb,
+  HelpCircle,
+  Flag,
+  CreditCard,
+  CalendarDays,
+  Bug,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { api } from '../../api';
-import { TOPIC_ICONS, anyIcon, loadAllIcons, topicIcon } from '@grids/viz';
+import { RichEditor, TOPIC_ICONS, anyIcon, loadAllIcons, topicIcon } from '@grids/viz';
 import { useConfirm } from '../../confirm';
 import { env } from '../../env';
 import { useWorkspace } from '../../session';
 import { ToggleLine } from '../projects/PanelCard';
-import { KIND_TEXT, REPLY_FIELDS, StageDot, stageIcon, useDesk } from './shared';
+import {
+  KIND_TEXT,
+  PRIORITY_LABEL,
+  REPLY_FIELDS,
+  StageDot,
+  TeamMark,
+  ExpandToggle,
+  priorityIcon,
+  stageIcon,
+  useDesk,
+  useHandlers,
+  PriorityIcon,
+  dotIcon,
+} from './shared';
 
 const keyOf = (name: string) =>
   name
@@ -81,6 +107,7 @@ const SWATCHES = [
 type Edit =
   | { kind: 'stage'; at: number | null; stage: SupportStage }
   | { kind: 'label'; at: number | null; label: SupportLabel }
+  | { kind: 'team'; at: number | null; team: SupportTeam }
   | { kind: 'reply'; at: number | null; reply: SupportCannedReply }
   | { kind: 'topic'; at: number | null; name: string; icon: string }
   | { kind: 'site'; at: number | null; name: string; limit: number; secure: boolean };
@@ -761,23 +788,329 @@ function SiteDialog({
 }
 
 /** Adding or changing one stage, label or reply; it joins the help desk's draft, and is saved with it. */
+const CATEGORIES: { value: NonNullable<SupportTicketTemplate['category']>; label: string }[] = [
+  { value: 'question', label: 'Question' },
+  { value: 'bug', label: 'Bug' },
+  { value: 'billing', label: 'Billing' },
+  { value: 'feature_request', label: 'Feature request' },
+  { value: 'account', label: 'Account' },
+  { value: 'other', label: 'Other' },
+];
+
+const BLANK_TEMPLATE: SupportTicketTemplate = {
+  id: '',
+  subject: '',
+  body: '',
+  team: null,
+  title: '',
+  category: null,
+  priority: null,
+  stage: null,
+  labels: [],
+  dueInDays: null,
+};
+
+/** What a template sets, in a line: "Urgent · Bug · Due in 1 day · +Bug". */
+export function templateSummary(x: SupportTicketTemplate, f: HelpDeskConfig) {
+  const parts = [
+    (x.subject || x.body) && 'Starting text',
+    x.team && f.teams.find((t) => t.key === x.team)?.label,
+    x.priority && PRIORITY_LABEL[x.priority],
+    x.category && CATEGORIES.find((c) => c.value === x.category)?.label,
+    x.stage && f.stages.find((s) => s.key === x.stage)?.label,
+    x.dueInDays !== null &&
+      (x.dueInDays === 0
+        ? 'Due today'
+        : `Due in ${x.dueInDays} day${x.dueInDays === 1 ? '' : 's'}`),
+    ...x.labels.map((k) => `+${f.labels.find((l) => l.key === k)?.label ?? k}`),
+  ].filter(Boolean);
+  return parts.length ? parts.join(' · ') : 'Changes nothing yet';
+}
+
+const CATEGORY_ICONS = {
+  question: HelpCircle,
+  bug: Bug,
+  billing: CreditCard,
+  feature_request: Lightbulb,
+  account: UserRound,
+  other: Shapes,
+};
+const DUE_DAYS = [0, 1, 2, 3, 7, 14, 30];
+const dueText = (d: number) => (d === 0 ? 'Due today' : `Due in ${d} day${d === 1 ? '' : 's'}`);
+
+/** Adds or changes a ticket template: what a ticket starts with and the properties it sets. Anything left empty stays as it is. */
+function TemplateDialog({
+  at,
+  template,
+  f,
+  set,
+  onClose,
+}: {
+  at: number | null;
+  template: SupportTicketTemplate;
+  f: HelpDeskConfig;
+  set(p: Partial<HelpDeskConfig>): void;
+  onClose(): void;
+}) {
+  const [v, setV] = useState(template);
+  const [expanded, setExpanded] = useState(false);
+  const ok = !!v.title.trim();
+  const done = () => {
+    if (!ok) return;
+    const title = v.title.trim();
+    const item = {
+      ...v,
+      title,
+      id:
+        v.id ||
+        freeKey(
+          title,
+          f.templates.map((x) => x.id),
+        ),
+    };
+    set({
+      templates:
+        at === null ? [...f.templates, item] : f.templates.map((x, k) => (k === at ? item : x)),
+    });
+    onClose();
+  };
+  const keep = { value: '__keep' as const, label: 'Leave as it is' };
+  /** A property as a chip, the same as on a new ticket. */
+  const chip = (children: ReactNode) => ({
+    className:
+      'inline-flex h-7 max-w-full items-center gap-1.5 rounded-md border border-zinc-200 bg-snow px-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50',
+    children,
+  });
+  const team = f.teams.find((t) => t.key === v.team);
+  const stage = f.stages.find((x) => x.key === v.stage);
+  const category = CATEGORIES.find((c) => c.value === v.category);
+  const TypeIcon = v.category ? CATEGORY_ICONS[v.category] : Shapes;
+  const labels = f.labels.filter((l) => v.labels.includes(l.key));
+  const days =
+    v.dueInDays === null || DUE_DAYS.includes(v.dueInDays) ? DUE_DAYS : [...DUE_DAYS, v.dueInDays];
+  return (
+    <Dialog
+      open
+      compact
+      expanded={expanded}
+      headerActions={<ExpandToggle expanded={expanded} onToggle={() => setExpanded(!expanded)} />}
+      onClose={onClose}
+      title={
+        <span className="flex items-center gap-2 text-sm">
+          <LayoutTemplate className="size-4 text-zinc-500" />
+          {at === null ? 'New template' : 'Edit template'}
+        </span>
+      }
+      footer={
+        <>
+          <span className="me-auto hidden text-xs text-zinc-400 sm:inline">⌘↵ to save</span>
+          <Button size="sm" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button size="sm" disabled={!ok} onClick={done}>
+            {at === null ? 'Add template' : 'Save template'}
+          </Button>
+        </>
+      }
+    >
+      <form
+        className={cx('space-y-1.5', expanded && 'flex flex-1 flex-col')}
+        onSubmit={(e) => (e.preventDefault(), done())}
+        onKeyDown={(e) => (e.metaKey || e.ctrlKey) && e.key === 'Enter' && done()}
+      >
+        <input
+          autoFocus
+          aria-label="Name"
+          placeholder="Template name, such as Outage"
+          maxLength={60}
+          value={v.title}
+          onChange={(e) => setV({ ...v, title: e.target.value })}
+          className="mb-1.5 block w-full rounded-md bg-zinc-100 px-2 py-1 text-xs outline-none placeholder:text-zinc-500 focus:ring-1 focus:ring-accent-600"
+        />
+        <input
+          aria-label="Ticket title"
+          placeholder="Ticket title"
+          maxLength={200}
+          value={v.subject}
+          onChange={(e) => setV({ ...v, subject: e.target.value })}
+          className="block w-full bg-transparent text-base font-semibold tracking-tight outline-none placeholder:text-zinc-400"
+        />
+        <RichEditor
+          bare
+          fill={expanded}
+          label="Description"
+          placeholder="Add description…"
+          value={v.body}
+          onChange={(body) => setV((cur) => ({ ...cur, body }))}
+          minRows={4}
+        />
+        <div className="flex flex-wrap gap-1.5">
+          <Listbox
+            label="Priority"
+            value={v.priority ?? '__keep'}
+            onChange={(p) =>
+              setV({
+                ...v,
+                priority: p === '__keep' ? null : (p as SupportTicketTemplate['priority']),
+              })
+            }
+            trigger={chip(
+              v.priority ? (
+                <>
+                  <PriorityIcon priority={v.priority} /> {PRIORITY_LABEL[v.priority]}
+                </>
+              ) : (
+                <>
+                  <Flag className="size-3.5" /> Priority
+                </>
+              ),
+            )}
+            options={[
+              keep,
+              ...(['urgent', 'high', 'normal', 'low'] as const).map((p) => ({
+                value: p,
+                label: PRIORITY_LABEL[p],
+                icon: priorityIcon(p),
+              })),
+            ]}
+          />
+          <Listbox
+            label="Type"
+            value={v.category ?? '__keep'}
+            onChange={(c) =>
+              setV({
+                ...v,
+                category: c === '__keep' ? null : (c as SupportTicketTemplate['category']),
+              })
+            }
+            trigger={chip(
+              <>
+                <TypeIcon className="size-3.5" /> {category?.label ?? 'Type'}
+              </>,
+            )}
+            options={[keep, ...CATEGORIES.map((c) => ({ ...c, icon: CATEGORY_ICONS[c.value] }))]}
+          />
+          <Listbox
+            label="Stage"
+            value={v.stage ?? '__keep'}
+            onChange={(st) => setV({ ...v, stage: st === '__keep' ? null : st })}
+            trigger={chip(
+              stage ? (
+                <>
+                  <StageDot kind={stage.kind} stageKey={stage.key} /> {stage.label}
+                </>
+              ) : (
+                <>
+                  <CircleDashed className="size-3.5" /> Stage
+                </>
+              ),
+            )}
+            options={[
+              keep,
+              ...f.stages.map((st) => ({
+                value: st.key,
+                label: st.label,
+                icon: stageIcon(st.kind, st.key),
+              })),
+            ]}
+          />
+          {!!f.teams.length && (
+            <Listbox
+              label="Team"
+              value={v.team ?? '__keep'}
+              onChange={(t) => setV({ ...v, team: t === '__keep' ? null : t })}
+              trigger={chip(
+                team ? (
+                  <>
+                    <TeamMark color={team.color} /> {team.label}
+                  </>
+                ) : (
+                  <>
+                    <Boxes className="size-3.5" /> Team
+                  </>
+                ),
+              )}
+              options={[
+                keep,
+                ...f.teams.map((t) => ({
+                  value: t.key,
+                  label: t.label,
+                  icon: dotIcon(t.color),
+                })),
+              ]}
+            />
+          )}
+          <Listbox
+            label="Due"
+            value={v.dueInDays === null ? '__keep' : String(v.dueInDays)}
+            onChange={(d) => setV({ ...v, dueInDays: d === '__keep' ? null : Number(d) })}
+            trigger={chip(
+              <>
+                <CalendarDays className="size-3.5" />
+                {v.dueInDays === null ? 'Due date' : dueText(v.dueInDays)}
+              </>,
+            )}
+            options={[keep, ...days.map((d) => ({ value: String(d), label: dueText(d) }))]}
+          />
+          <Listbox
+            searchable
+            label="Labels"
+            value={null}
+            values={v.labels}
+            onChangeMany={(next) => setV({ ...v, labels: next })}
+            trigger={chip(
+              labels.length ? (
+                labels.map((l) => (
+                  <span key={l.key} className="inline-flex items-center gap-1.5">
+                    <i className="size-2 rounded-full" style={{ background: l.color }} />
+                    {l.label}
+                  </span>
+                ))
+              ) : (
+                <>
+                  <Tag className="size-3.5" /> Labels
+                </>
+              ),
+            )}
+            options={f.labels.map((l) => ({
+              value: l.key,
+              label: l.label,
+              icon: dotIcon(l.color),
+            }))}
+          />
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
 function ItemDialog({
   edit,
   f,
+  people,
   set,
   onClose,
 }: {
   edit: Exclude<Edit, { kind: 'site' }>;
   f: HelpDeskConfig;
+  people: { id: string; name: string; email: string | null }[];
   set(p: Partial<HelpDeskConfig>): void;
   onClose(): void;
 }) {
   const [v, setV] = useState(edit);
-  const [hex, setHex] = useState(edit.kind === 'label' ? edit.label.color : '');
-  const pickColor = (c: string) => (
-    setHex(c),
-    setV((cur) => (cur.kind === 'label' ? { ...cur, label: { ...cur.label, color: c } } : cur))
+  const [hex, setHex] = useState(
+    edit.kind === 'label' ? edit.label.color : edit.kind === 'team' ? edit.team.color : '',
   );
+  const pickColor = (c: string) => (setHex(c), setColor(c));
+  const setColor = (color: string) =>
+    setV((cur) =>
+      cur.kind === 'label'
+        ? { ...cur, label: { ...cur.label, color } }
+        : cur.kind === 'team'
+          ? { ...cur, team: { ...cur.team, color } }
+          : cur,
+    );
+  const color = v.kind === 'label' ? v.label.color : v.kind === 'team' ? v.team.color : '';
   const put = <T,>(list: T[], at: number | null, item: T) =>
     at === null ? [...list, item] : list.map((x, k) => (k === at ? item : x));
   const name =
@@ -785,9 +1118,11 @@ function ItemDialog({
       ? v.stage.label
       : v.kind === 'label'
         ? v.label.label
-        : v.kind === 'topic'
-          ? v.name
-          : v.reply.title;
+        : v.kind === 'team'
+          ? v.team.label
+          : v.kind === 'topic'
+            ? v.name
+            : v.reply.title;
   const done = async () => {
     const n = name.trim();
     if (!n) return;
@@ -815,6 +1150,15 @@ function ItemDialog({
               n,
               f.labels.map((x) => x.key),
             ),
+        }),
+      });
+    else if (v.kind === 'team')
+      set({
+        teams: put(f.teams, v.at, {
+          ...v.team,
+          label: n,
+          // `none` means "no team" when filtering, so no team may have it.
+          key: v.team.key || freeKey(n, ['none', ...f.teams.map((x) => x.key)]),
         }),
       });
     else if (v.kind === 'topic') {
@@ -863,7 +1207,7 @@ function ItemDialog({
           <Input
             autoFocus
             value={name}
-            maxLength={v.kind === 'stage' ? 40 : v.kind === 'label' ? 30 : 60}
+            maxLength={v.kind === 'stage' || v.kind === 'team' ? 40 : v.kind === 'label' ? 30 : 60}
             placeholder={v.kind === 'reply' ? 'e.g. Ask for a screenshot' : undefined}
             onChange={(e) =>
               setV(
@@ -873,7 +1217,9 @@ function ItemDialog({
                     ? { ...v, stage: { ...v.stage, label: e.target.value } }
                     : v.kind === 'label'
                       ? { ...v, label: { ...v.label, label: e.target.value } }
-                      : { ...v, reply: { ...v.reply, title: e.target.value } },
+                      : v.kind === 'team'
+                        ? { ...v, team: { ...v.team, label: e.target.value } }
+                        : { ...v, reply: { ...v.reply, title: e.target.value } },
               )
             }
           />
@@ -894,7 +1240,7 @@ function ItemDialog({
             />
           </Field>
         )}
-        {v.kind === 'label' && (
+        {(v.kind === 'label' || v.kind === 'team') && (
           <Field label="Colour">
             <div>
               <div className="flex gap-2.5" role="radiogroup" aria-label="Colour">
@@ -903,12 +1249,12 @@ function ItemDialog({
                     key={c}
                     type="button"
                     role="radio"
-                    aria-checked={v.label.color === c}
+                    aria-checked={color === c}
                     aria-label={c}
                     onClick={() => pickColor(c)}
                     className={cx(
                       'size-6 rounded-full transition-transform hover:scale-110',
-                      v.label.color === c && 'ring-2 ring-offset-2 ring-zinc-500',
+                      color === c && 'ring-2 ring-offset-2 ring-zinc-500',
                     )}
                     style={{ background: c }}
                   />
@@ -917,13 +1263,13 @@ function ItemDialog({
               <div className="mt-3 flex items-center gap-3">
                 <label
                   className="relative size-9 shrink-0 cursor-pointer border border-zinc-300"
-                  style={{ background: v.label.color }}
+                  style={{ background: color }}
                   title="Pick any colour"
                 >
                   <input
                     type="color"
                     aria-label="Pick any colour"
-                    value={v.label.color}
+                    value={color}
                     onChange={(e) => pickColor(e.target.value)}
                     className="absolute inset-0 size-full cursor-pointer opacity-0"
                   />
@@ -937,15 +1283,42 @@ function ItemDialog({
                   onChange={(e) => {
                     const t = `#${e.target.value.replace(/[^0-9a-fA-F]/g, '').slice(0, 6)}`;
                     setHex(e.target.value ? t : '');
-                    if (/^#[0-9a-fA-F]{6}$/.test(t))
-                      setV((cur) =>
-                        cur.kind === 'label' ? { ...cur, label: { ...cur.label, color: t } } : cur,
-                      );
+                    if (/^#[0-9a-fA-F]{6}$/.test(t)) setColor(t);
                   }}
                 />
                 <span className="text-xs text-zinc-500">Or pick any colour, or type its code</span>
               </div>
             </div>
+          </Field>
+        )}
+        {v.kind === 'team' && (
+          <Field label="Members">
+            <ul className="max-h-56 overflow-y-auto border border-zinc-200">
+              {people.map((p) => (
+                <li key={p.id} className="border-b border-zinc-100 last:border-b-0">
+                  <label className="flex cursor-pointer items-center gap-2.5 px-2.5 py-1.5 text-sm hover:bg-zinc-50">
+                    <input
+                      type="checkbox"
+                      className="accent-accent-600"
+                      checked={v.team.members.includes(p.id)}
+                      onChange={(e) =>
+                        setV({
+                          ...v,
+                          team: {
+                            ...v.team,
+                            members: e.target.checked
+                              ? [...v.team.members, p.id]
+                              : v.team.members.filter((m) => m !== p.id),
+                          },
+                        })
+                      }
+                    />
+                    <span className="truncate">{p.name}</span>
+                    <span className="ms-auto truncate text-xs text-zinc-400">{p.email}</span>
+                  </label>
+                </li>
+              ))}
+            </ul>
           </Field>
         )}
         {v.kind === 'topic' && (
@@ -988,6 +1361,41 @@ function ItemDialog({
   );
 }
 
+/** The template form on its own, for adding one without leaving a ticket. It is saved as soon as it is added. */
+export function AddTemplate({
+  tenantId,
+  onAdded,
+  onClose,
+}: {
+  tenantId: string;
+  onAdded?: (t: SupportTicketTemplate) => void;
+  onClose(): void;
+}) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const desk = useDesk(tenantId).data;
+  if (!desk) return null;
+  const save = async (templates: SupportTicketTemplate[]) => {
+    try {
+      const saved = await api.saveSupportDesk(tenantId, { ...desk, templates });
+      qc.setQueryData(['support-desk', tenantId], saved);
+      toast('Template added');
+      onAdded?.(templates.at(-1)!);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'The template could not be saved');
+    }
+  };
+  return (
+    <TemplateDialog
+      at={null}
+      template={BLANK_TEMPLATE}
+      f={desk}
+      set={(p) => p.templates && void save(p.templates)}
+      onClose={onClose}
+    />
+  );
+}
+
 /** The organisation's help desk: whether its pages offer the help window, the stages tickets move through, its labels and ready-made replies. */
 export function HelpDeskPage() {
   const ws = useWorkspace();
@@ -995,8 +1403,11 @@ export function HelpDeskPage() {
   const toast = useToast();
   const id = ws.tenant.id;
   const desk = useDesk(id);
+  const people = useHandlers(id);
   const page = useConfirm();
-  const [tab, setTab] = useState<'general' | 'stages' | 'labels' | 'replies' | 'embed'>('general');
+  const [tab, setTab] = useState<
+    'general' | 'stages' | 'teams' | 'labels' | 'replies' | 'templates' | 'embed'
+  >('general');
   const usage = useQuery({
     queryKey: ['embed-usage', id],
     queryFn: () => api.embedUsage(id),
@@ -1004,6 +1415,10 @@ export function HelpDeskPage() {
     enabled: tab === 'embed',
   });
   const [edit, setEdit] = useState<Edit | null>(null);
+  const [tplEdit, setTplEdit] = useState<{
+    at: number | null;
+    template: SupportTicketTemplate;
+  } | null>(null);
   const f = desk.data;
   // Every change is kept as soon as it is made: the page shows it at once and the server hears about it a moment later
   // (a short wait lets typing finish first). What the server sends back (ids and keys it made) replaces the page's copy
@@ -1092,13 +1507,20 @@ export function HelpDeskPage() {
                 {(
                   [
                     { id: 'general', label: 'General', icon: Settings2 },
-                    { id: 'stages', label: 'Stages', icon: CircleDashed, count: stages.length },
                     { id: 'labels', label: 'Labels', icon: Tag, count: f.labels.length },
                     {
                       id: 'replies',
                       label: 'Ready-made replies',
                       icon: MessageSquareText,
                       count: f.replies.length,
+                    },
+                    { id: 'stages', label: 'Stages', icon: CircleDashed, count: stages.length },
+                    { id: 'teams', label: 'Teams', icon: Boxes, count: f.teams.length },
+                    {
+                      id: 'templates',
+                      label: 'Templates',
+                      icon: LayoutTemplate,
+                      count: f.templates.length,
                     },
                     {
                       id: 'embed',
@@ -1300,6 +1722,68 @@ export function HelpDeskPage() {
                           onDelete={() => set({ stages: stages.filter((_, k) => k !== i) })}
                           onUp={i > 0 ? () => move(i, -1) : undefined}
                           onDown={i < stages.length - 1 ? () => move(i, 1) : undefined}
+                        />
+                      </tr>
+                    ))}
+                  </DataTable>
+                </Section>
+              )}
+              {tab === 'teams' && (
+                <Section
+                  title="Teams"
+                  intro="Groups of people a ticket can be given to. Taking a team away leaves its tickets with no team."
+                  action={
+                    <Button
+                      size="sm"
+                      icon={Plus}
+                      onClick={() =>
+                        setEdit({
+                          kind: 'team',
+                          at: null,
+                          team: {
+                            key: '',
+                            label: '',
+                            color: SWATCHES[(f.teams.length + 3) % SWATCHES.length]!,
+                            members: [],
+                          },
+                        })
+                      }
+                    >
+                      Add a team
+                    </Button>
+                  }
+                >
+                  <DataTable head={['Team', 'Members']}>
+                    {!f.teams.length && (
+                      <tr>
+                        <td colSpan={3}>
+                          <Empty icon={Boxes} title="No teams yet">
+                            Add one to share tickets out by who looks after them.
+                          </Empty>
+                        </td>
+                      </tr>
+                    )}
+                    {f.teams.map((team, i) => (
+                      <tr
+                        key={team.key}
+                        className="group border-t border-zinc-100 hover:bg-zinc-50"
+                      >
+                        <td className="py-2 ps-3">
+                          <span className="flex items-center gap-3">
+                            <TeamMark color={team.color} />
+                            <span className="font-medium">{team.label}</span>
+                          </span>
+                        </td>
+                        <td className="truncate py-2 text-zinc-500">
+                          {(people.data ?? [])
+                            .filter((p) => team.members.includes(p.id))
+                            .map((p) => p.name)
+                            .join(', ') || 'Nobody yet'}
+                        </td>
+                        <RowTools
+                          label={team.label}
+                          onEdit={() => setEdit({ kind: 'team', at: i, team })}
+                          onDelete={() => set({ teams: f.teams.filter((_, k) => k !== i) })}
                         />
                       </tr>
                     ))}
@@ -1595,6 +2079,52 @@ export function HelpDeskPage() {
                   </DataTable>
                 </Section>
               )}
+              {tab === 'templates' && (
+                <Section
+                  title="Templates"
+                  intro="Ready-made sets of ticket properties your team can apply in one step."
+                  action={
+                    <Button
+                      size="sm"
+                      icon={Plus}
+                      onClick={() =>
+                        setTplEdit({
+                          at: null,
+                          template: BLANK_TEMPLATE,
+                        })
+                      }
+                    >
+                      Add a template
+                    </Button>
+                  }
+                >
+                  <DataTable head={['Template', 'What it sets']}>
+                    {f.templates.length === 0 && (
+                      <tr>
+                        <td colSpan={3}>
+                          <Empty icon={LayoutTemplate} title="No templates yet">
+                            Add one to set a ticket’s priority, type, stage, labels and due date in
+                            one step.
+                          </Empty>
+                        </td>
+                      </tr>
+                    )}
+                    {f.templates.map((x, i) => (
+                      <tr key={x.id} className="group border-t border-zinc-100 hover:bg-zinc-50">
+                        <td className="w-56 py-2 ps-3 align-top font-medium">{x.title}</td>
+                        <td className="max-w-0 truncate py-2 pe-3 align-top text-zinc-500">
+                          {templateSummary(x, f)}
+                        </td>
+                        <RowTools
+                          label={x.title}
+                          onEdit={() => setTplEdit({ at: i, template: x })}
+                          onDelete={() => set({ templates: f.templates.filter((_, k) => k !== i) })}
+                        />
+                      </tr>
+                    ))}
+                  </DataTable>
+                </Section>
+              )}
             </div>
           </div>
         </div>
@@ -1609,8 +2139,19 @@ export function HelpDeskPage() {
           onClose={() => setEdit(null)}
         />
       )}
+      {tplEdit && f && (
+        <TemplateDialog
+          key={`tpl-${tplEdit.at}`}
+          at={tplEdit.at}
+          template={tplEdit.template}
+          f={f}
+          set={set}
+          onClose={() => setTplEdit(null)}
+        />
+      )}
       {edit && f && edit.kind !== 'site' && (
         <ItemDialog
+          people={people.data ?? []}
           key={`${edit.kind}-${edit.at}`}
           edit={edit}
           f={f}

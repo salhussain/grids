@@ -51,8 +51,8 @@ const CAPTCHA_LIFETIME_MS = 10 * 60_000;
 
 /**
  * Links that let people without an account fill a form in (one shared link, and single-use invites),
- * and what happens when they do. Answers that come in this way are stored with the submissions but
- * never write to entities or indicators, and skip the approval workflow.
+ * and what happens when they do. Answers that come in this way are stored and routed like a signed-in
+ * person's: they follow the form's workflow, and then write to the entities and indicators it names.
  */
 export class FormLinkService {
   /** Set where the services are put together: the plan's allowances (storage, API calls, submissions). */
@@ -74,7 +74,7 @@ export class FormLinkService {
     const f = await tx
       .selectFrom('form as f')
       .leftJoin('entity_type as t', 't.id', 'f.subject_type_id')
-      .select(['f.id', 'f.name', 'f.subject_type_id', 'f.settings', 't.system as type_system'])
+      .select(['f.id', 'f.name', 'f.current_version', 'f.subject_type_id', 'f.settings', 't.system as type_system'])
       .where('f.project_id', '=', projectId)
       .where('f.key', '=', key)
       .where('f.archived_at', 'is', null)
@@ -120,8 +120,13 @@ export class FormLinkService {
     const mails: { to: string; name: string; token: string; form: string }[] = [];
     await this.projects.cellTx(tenantId, async (tx) => {
       const f = await this.formOf(tx, a.project.id, key);
-      // A form about a place needs to know which one the link is for.
-      // The place is optional: a link that names none lets each person choose it on the form.
+      // A link to a form about a place can leave the place out: each person then chooses it on the form. That needs the
+      // form people see (the published one) to ask for it, or nobody could ever send it.
+      if (f.subject_type_id && !f.type_system && !input.entityId) {
+        const seen = await tx.selectFrom('form_version').select('definition').where('form_id', '=', f.id).where('version', '=', f.current_version ?? 0).executeTakeFirst();
+        if (seen && !FormDefinition.parse(seen.definition).sections.some((s) => s.questions.some((q) => q.primary)))
+          throw badRequest('Choose the place this link is for', 'The published form does not ask people which place it is about. Choose one for the link, or publish the form again: it then asks.');
+      }
       if (f.subject_type_id && !f.type_system && input.entityId) {
         const e = await tx.selectFrom('entity').select('id').where('id', '=', input.entityId).where('project_id', '=', a.project.id).executeTakeFirst();
         if (!e) throw badRequest('That place is not in this project');

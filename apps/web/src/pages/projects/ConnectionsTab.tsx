@@ -20,7 +20,6 @@ import {
   Input,
   Panel,
   SectionHead,
-  Select,
   Table,
   Td,
   Textarea,
@@ -34,7 +33,6 @@ import {
   CircleX,
   Database,
   FileSpreadsheet,
-  FileText,
   Globe,
   Hash,
   Loader2,
@@ -51,7 +49,7 @@ import {
 import { useState } from 'react';
 import { api } from '../../api';
 import { useProject } from './context';
-import { ChoiceCards } from './fields';
+import { bigTrigger, ChoiceSelect, SettingRow } from './fields';
 import { BRAND_ICON } from './DbIcons';
 
 /** The name, mark and description of each kind of connection. */
@@ -387,7 +385,7 @@ export function ConnectionsTab() {
         description="APIs, databases and CSV or Excel files this project can read. Keep passwords and tokens in Variables."
         actions={
           manage ? (
-            <Button size="sm" icon={Plus} onClick={() => setEditing('new')}>
+            <Button icon={Plus} onClick={() => setEditing('new')}>
               Add connection
             </Button>
           ) : undefined
@@ -495,10 +493,6 @@ function ConnectionDialog({
   });
   const [keyEdited, setKeyEdited] = useState(!isNew);
   const [result, setResult] = useState<TestResult | null>(null);
-  const vars = useQuery({
-    queryKey: ['variables', tenantId, project.key],
-    queryFn: () => api.variables(tenantId, project.key),
-  });
   const patch = (p: Partial<ConnectionInput>) => (setF({ ...f, ...p }), setResult(null));
   const save = useMutation({
     mutationFn: () => api.saveConnection(tenantId, project.key, f, connection?.key),
@@ -559,6 +553,7 @@ function ConnectionDialog({
   return (
     <Dialog
       open
+      expanded
       onClose={onClose}
       title={isNew ? 'Add connection' : `Edit ${connection.name}`}
       description={isNew ? `${KIND[f.kind].label}: ${KIND[f.kind].text}` : 'An API, a database or a CSV or Excel file to read from.'}
@@ -580,7 +575,7 @@ function ConnectionDialog({
         </>
       }
     >
-      <div className="space-y-4">
+      <div className="@container space-y-5">
         <ErrorNotice error={save.error ?? test.error} />
         {result && (
           <div
@@ -604,30 +599,14 @@ function ConnectionDialog({
         )}
         {result?.preview && <PreviewTable p={result.preview} />}
         {isNew ? (
-          <div className="flex items-center gap-3 border border-zinc-200 bg-zinc-50 px-3 py-2.5">
-            {(() => {
-              const K = KIND[f.kind];
-              return (
-                <>
-                  <span className="flex size-9 shrink-0 items-center justify-center">
-                    <K.icon className="size-5" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <b className="block text-sm font-medium">{K.label}</b>
-                    <span className="block truncate text-xs text-zinc-500">{K.text}</span>
-                  </span>
-                </>
-              );
-            })()}
-            <button type="button" onClick={() => setStep('type')} className="text-sm font-medium text-accent-700 hover:underline">
-              Change
-            </button>
-          </div>
+          <SettingRow title="Type" help="What it connects to">
+          <button type="button" aria-label="Change type" onClick={() => setStep('type')} {...bigTrigger(KIND[f.kind].icon, KIND[f.kind].label, KIND[f.kind].text)} />
+          </SettingRow>
         ) : (
           <>
-        <ChoiceCards
+        <SettingRow title="Type" help="What it connects to">
+        <ChoiceSelect
           label="Type"
-          intro="What it connects to"
           value={file ? 'file' : dbKind ? 'database' : 'http'}
           onChange={(g) =>
             !((g === 'file' && file) || (g === 'database' && dbKind)) &&
@@ -649,34 +628,38 @@ function ConnectionDialog({
             file: { label: 'File', icon: FileSpreadsheet, text: 'A CSV or Excel file' },
           }}
         />
+        </SettingRow>
         {dbKind && (
-          <Field label="Database type" intro="Datasets run SQL on it, read-only">
+          <SettingRow title="Database type" help="Datasets run SQL on it, read-only">
             <Listbox
               searchable
               label="Database type"
               value={f.kind}
               onChange={(k) => patch({ kind: k as ConnectionKind, target: '', test: '', options: {} })}
-              options={DATABASE_KINDS.map((k) => ({ value: k, label: KIND[k].label, icon: KIND[k].icon }))}
+              options={DATABASE_KINDS.map((k) => ({ value: k, label: KIND[k].label, description: KIND[k].text, icon: KIND[k].icon }))}
+              trigger={bigTrigger(KIND[f.kind].icon, KIND[f.kind].label, KIND[f.kind].text)}
             />
-          </Field>
+          </SettingRow>
         )}
         {file && (
-          <Field label="Hosted on" intro="Where the file lives">
+          <SettingRow title="Hosted on" help="Where the file lives">
             <Listbox
               label="Hosted on"
               value={f.kind}
               onChange={(k) => patch({ kind: k as ConnectionKind, target: '', headers: [], options: {} })}
-              options={(['file', 's3', 'azure_blob', 'gcs', 'gdrive'] as const).map((k) => ({ value: k, label: k === 'file' ? 'A web link (public or signed)' : KIND[k].label, icon: KIND[k].icon }))}
+              options={(['file', 's3', 'azure_blob', 'gcs', 'gdrive'] as const).map((k) => ({ value: k, label: k === 'file' ? 'A web link (public or signed)' : KIND[k].label, description: KIND[k].text, icon: KIND[k].icon }))}
+                trigger={bigTrigger(KIND[f.kind].icon, f.kind === 'file' ? 'A web link (public or signed)' : KIND[f.kind].label, KIND[f.kind].text)}
             />
-          </Field>
+          </SettingRow>
         )}
           </>
         )}
-        <div className="space-y-4">
-          <Field label="Name" required intro="What people see, e.g. Weather service">
-            <Input
+        <div className="space-y-5">
+          <SettingRow title="Name" required help="What people see, e.g. Weather service">
+            <Input aria-label="Name"
               icon={Type}
               autoFocus
+              placeholder="e.g. Weather service"
               value={f.name}
               onChange={(e) => {
                 patch({
@@ -685,35 +668,36 @@ function ConnectionDialog({
                 });
               }}
             />
-          </Field>
-          <Field label="Key" intro={isNew ? 'Used to refer to it' : 'Fixed once created'}>
-            <Input
+          </SettingRow>
+          <SettingRow title="Key" help={isNew ? 'Used to refer to it' : 'Fixed once created'}>
+            <Input aria-label="Key"
               icon={Hash}
               className="font-mono"
+              placeholder="weather_service"
               value={f.key}
               disabled={!isNew}
               onChange={(e) => (setKeyEdited(true), patch({ key: snake(e.target.value) }))}
             />
-          </Field>
+          </SettingRow>
         </div>
-        <Field
-          label={host ? host.address : 'Base address'}
+        <SettingRow
+          title={host ? host.address : 'Base address'}
           required
-          intro={host ? host.intro : 'Where requests go, e.g. https://api.example.com/v1'}
+          help={host ? host.intro : 'Where requests go, e.g. https://api.example.com/v1'}
         >
-          <Input
+          <Input aria-label={host ? host.address : 'Base address'}
             icon={file ? FileSpreadsheet : http ? Globe : Database}
             className="font-mono"
             value={f.target}
             placeholder={host ? host.placeholder : 'https://api.example.com'}
             onChange={(e) => patch({ target: e.target.value })}
           />
-        </Field>
+        </SettingRow>
         {host && host.options.length > 0 && (
-          <div className="space-y-4">
+          <div className="space-y-5">
             {host.options.map((o) => (
-              <Field key={o.key} label={o.label} intro={o.intro}>
-                <Input
+              <SettingRow key={o.key} title={o.label} help={o.intro}>
+                <Input aria-label={o.label}
                   icon={o.secret ? Lock : KeyRound}
                   className="font-mono"
                   autoComplete="off"
@@ -722,39 +706,39 @@ function ConnectionDialog({
                   value={f.options?.[o.key] ?? ''}
                   onChange={(e) => setOption(o.key, e.target.value)}
                 />
-              </Field>
+              </SettingRow>
             ))}
           </div>
         )}
         {file && (
-          <div className="space-y-4">
-            <Field label="Format" intro="Detected from the file when empty">
-              <Select
-                icon={FileSpreadsheet}
+          <div className="space-y-5">
+            <SettingRow title="Format" help="Detected from the file when empty">
+              <Listbox
+                label="Format"
                 value={f.options?.format ?? ''}
-                onChange={(e) => setOption('format', e.target.value)}
-              >
-                {FORMATS.map(([v, l]) => (
-                  <option key={v} value={v}>
-                    {l}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <Field label="Sheet" intro="Excel only: a name or number. Default the first">
-              <Input
+                onChange={(v) => setOption('format', v)}
+                options={FORMATS.map(([value, label]) => ({ value, label }))}
+                trigger={bigTrigger(
+                  FileSpreadsheet,
+                  FORMATS.find(([v]) => v === (f.options?.format ?? ''))?.[1] ?? 'Detect from the file',
+                  f.options?.format ? 'The file is read as this' : 'Worked out from the file',
+                )}
+              />
+            </SettingRow>
+            <SettingRow title="Sheet" help="Excel only: a name or number. Default the first">
+              <Input aria-label="Sheet"
                 icon={Hash}
                 value={f.options?.sheet ?? ''}
                 placeholder="1"
                 onChange={(e) => setOption('sheet', e.target.value)}
               />
-            </Field>
+            </SettingRow>
           </div>
         )}
         {(http || f.kind === 'file') && (
-          <Field
-            label="Headers"
-            intro="Sent with every request. Use {{NAME}} for secrets, e.g. Bearer {{API_TOKEN}}"
+          <SettingRow
+            title="Headers"
+            help="Sent with every request. Use {{NAME}} for secrets, e.g. Bearer {{API_TOKEN}}"
           >
             <div className="space-y-2">
               {headers.map((h, i) => (
@@ -804,40 +788,30 @@ function ConnectionDialog({
                 Add header
               </Button>
             </div>
-          </Field>
+          </SettingRow>
         )}
         {http && (
-          <Field
-            label="Test path"
-            intro="Requested when you test, e.g. /health. Empty uses the base address"
+          <SettingRow
+            title="Test path"
+            help="Requested when you test, e.g. /health. Empty uses the base address"
           >
-            <Input
+            <Input aria-label="Test path"
               icon={Play}
               className="font-mono"
               value={f.test ?? ''}
               placeholder="/health"
               onChange={(e) => patch({ test: e.target.value })}
             />
-          </Field>
+          </SettingRow>
         )}
-        <Field label="Description" intro="What it is used for">
-          <Textarea
+        <SettingRow title="Description" help="What it is used for">
+          <Textarea aria-label="Description"
             value={f.description ?? ''}
+            placeholder="e.g. Daily readings from the weather stations"
             onChange={(e) => patch({ description: e.target.value })}
             className="min-h-16"
           />
-        </Field>
-        {(vars.data?.length ?? 0) > 0 && (
-          <p className="text-xs text-zinc-500">
-            Variables you can use:{' '}
-            {vars.data!.map((v) => (
-              <code
-                key={v.key}
-                className="me-1.5 bg-zinc-100 px-1 font-mono"
-              >{`{{${v.key}}}`}</code>
-            ))}
-          </p>
-        )}
+        </SettingRow>
       </div>
     </Dialog>
   );
@@ -897,7 +871,7 @@ export function VariablesTab() {
         description="Passwords, tokens and keys your connections use. They are stored encrypted. You can replace a value but never read it back."
         actions={
           manage ? (
-            <Button size="sm" icon={Plus} onClick={() => setEditing('new')}>
+            <Button icon={Plus} onClick={() => setEditing('new')}>
               Add variable
             </Button>
           ) : undefined
@@ -996,6 +970,7 @@ function VariableDialog({
   return (
     <Dialog
       open
+      wide
       onClose={onClose}
       title={isNew ? 'Add variable' : `Edit ${variable.key}`}
       description="Stored encrypted. Once saved the value cannot be viewed, only replaced."
@@ -1014,15 +989,16 @@ function VariableDialog({
         </>
       }
     >
-      <div className="space-y-4">
+      <div className="@container space-y-5">
         <ErrorNotice error={save.error} />
-        <Field
-          label="Name"
+        <SettingRow
+          title="Name"
           required
-          intro="Capital letters, digits and underscores, e.g. API_TOKEN"
+          help="Capital letters, digits and underscores, e.g. API_TOKEN"
         >
           <Input
             icon={Hash}
+            aria-label="Name"
             autoFocus={isNew}
             className="font-mono"
             value={f.key}
@@ -1031,16 +1007,17 @@ function VariableDialog({
               setF({ ...f, key: e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, '_') })
             }
           />
-        </Field>
-        <Field
-          label={isNew ? 'Value' : 'New value'}
+        </SettingRow>
+        <SettingRow
+          title={isNew ? 'Value' : 'New value'}
           required={isNew}
-          intro={
+          help={
             isNew ? 'Kept encrypted, never shown again' : 'Leave empty to keep the current value'
           }
         >
           <Input
             icon={Lock}
+            aria-label={isNew ? 'Value' : 'New value'}
             type="password"
             autoComplete="new-password"
             spellCheck={false}
@@ -1048,14 +1025,16 @@ function VariableDialog({
             value={f.value}
             onChange={(e) => setF({ ...f, value: e.target.value })}
           />
-        </Field>
-        <Field label="Description" intro="What it is for">
-          <Input
-            icon={FileText}
+        </SettingRow>
+        <SettingRow title="Description" help="What it is for">
+          <Textarea
+            aria-label="Description"
+            rows={3}
+            maxLength={200}
             value={f.description}
             onChange={(e) => setF({ ...f, description: e.target.value })}
           />
-        </Field>
+        </SettingRow>
       </div>
     </Dialog>
   );

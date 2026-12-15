@@ -159,7 +159,7 @@ const tpi: Catalog = {
       settings: 'Ol seting',
       help: 'Halivim',
       home: 'Hom',
-      myWork: 'My work',
+      myWork: 'My tasks',
       people: 'Ol manmeri',
       structure: 'Strakja',
       entityTypes: 'Entity types',

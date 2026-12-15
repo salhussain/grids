@@ -8,23 +8,10 @@ import {
   type ReportingConfig,
   type ReportingPeriod,
 } from '@grids/schema';
-import {
-  confirmDialog,
-  Button,
-  Dialog,
-  Field,
-  Input,
-  Panel,
-  Select,
-  Table,
-  Td,
-  cx,
-} from '@grids/ui';
+import { confirmDialog, Button, Dialog, Field, Input, Select, cx, Panel, Listbox } from '@grids/ui';
 import {
   Calendar,
-  CalendarOff,
   Check,
-  ChevronRight,
   Eye,
   EyeOff,
   Globe,
@@ -38,17 +25,20 @@ import {
   PencilRuler,
   Plus,
   RefreshCw,
-  RefreshCwOff,
   Rocket,
   Search,
   Trash2,
   Type,
   Upload,
   Users,
+  CalendarOff,
+  ChevronDown,
+  RefreshCwOff,
   type LucideIcon,
 } from 'lucide-react';
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode, type ComponentType } from 'react';
 import { contrastOn } from '../../theme';
+import { ColourPopover } from './ColourPopover';
 import { ICONS } from './context';
 
 export const VISIBILITY: Record<
@@ -63,6 +53,141 @@ export const STATUS: Record<ProjectStatus, { label: string; text: string; icon: 
   draft: { label: 'Draft', text: 'Only managers see it while you set it up', icon: PencilRuler },
   live: { label: 'Live', text: 'Visible to everyone it is shared with', icon: Rocket },
 };
+
+/** One group of settings, on its own card with a coloured top edge. Pickers that open over it are not cut off. */
+export function Section({
+  danger,
+  ...props
+}: {
+  title?: string;
+  description?: ReactNode;
+  actions?: ReactNode;
+  children: ReactNode;
+  danger?: boolean;
+}) {
+  const { children, ...rest } = props;
+  return (
+    <Panel
+      {...rest}
+      className={cx(
+        'overflow-visible! border-t-4!',
+        danger ? 'border-t-red-700!' : 'border-t-accent-600!',
+      )}
+    >
+      <div className="@container space-y-5">{children}</div>
+    </Panel>
+  );
+}
+
+/**
+ * One setting on a line: what it is on the left, its control on the right. Every setting on the
+ * settings page uses this, so the controls line up. Put the rows inside an `@container`.
+ */
+export function SettingRow({
+  title,
+  help,
+  required,
+  children,
+}: {
+  title: string;
+  help?: string;
+  required?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <div className="grid items-start gap-x-6 gap-y-2 @2xl:grid-cols-[15rem_minmax(0,1fr)]">
+      <div>
+        <p className="text-sm font-medium text-ink">
+          {title}
+          {required && <span className="text-accent-700"> *</span>}
+        </p>
+        {help && <p className="text-xs text-zinc-500">{help}</p>}
+      </div>
+      <div className="min-w-0">{children}</div>
+    </div>
+  );
+}
+
+type Choice = { label: string; text: string; icon: LucideIcon };
+
+/** The closed box of the settings dropdowns: an icon, what is chosen and what that means. */
+export function bigTrigger(
+  Icon: ComponentType<{ className?: string }>,
+  label: string,
+  text: string,
+) {
+  return {
+    className:
+      'flex w-full items-center gap-3 border border-zinc-300 bg-snow px-3 py-2 text-start transition-colors hover:border-zinc-500 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-600 aria-expanded:border-accent-600',
+    children: (
+      <>
+        <Icon className="size-5 shrink-0 text-zinc-500" />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium">{label}</span>
+          <span className="block text-xs text-zinc-500">{text}</span>
+        </span>
+        <ChevronDown className="size-4 shrink-0 text-zinc-500" />
+      </>
+    ),
+  };
+}
+
+/** A dropdown whose closed box shows the chosen option in full: icon, name and what it means. */
+export function ChoiceSelect<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: Record<T, { label: string; text: string; icon: ComponentType<{ className?: string }> }>;
+  onChange(v: T): void;
+}) {
+  const chosen = options[value];
+  return (
+    <Listbox
+      label={label}
+      value={value}
+      onChange={onChange}
+      options={(Object.keys(options) as T[]).map((k) => ({
+        value: k,
+        label: options[k].label,
+        description: options[k].text,
+        icon: options[k].icon,
+      }))}
+      trigger={bigTrigger(chosen.icon, chosen.label, chosen.text)}
+    />
+  );
+}
+
+/** A yes/no setting as a dropdown, so each answer says what it does. */
+export function YesNo({
+  title,
+  help,
+  checked,
+  onChange,
+  yes,
+  no,
+}: {
+  title: string;
+  help: string;
+  checked: boolean;
+  onChange(v: boolean): void;
+  yes: Choice;
+  no: Choice;
+}) {
+  return (
+    <SettingRow title={title} help={help}>
+      <ChoiceSelect
+        label={title}
+        value={checked ? 'yes' : 'no'}
+        options={{ yes, no }}
+        onChange={(v) => onChange(v === 'yes')}
+      />
+    </SettingRow>
+  );
+}
 
 /** A row of selectable cards (radio group) – clearer than a dropdown for 2–4 choices. */
 export function ChoiceCards<T extends string>({
@@ -137,12 +262,15 @@ export function ImageField({
   maxSize = 512,
   hideLabel,
   intro,
+  fill,
 }: {
   label: string;
   value: string | null;
   onChange(v: string | null): void;
   hint?: string;
   aspect?: 'square' | 'wide';
+  /** Takes the width it is given (a square one is otherwise a fixed size). */
+  fill?: boolean;
   /** Longest edge in pixels after resizing. */
   maxSize?: number;
   hideLabel?: boolean;
@@ -167,7 +295,7 @@ export function ImageField({
     }
   };
   return (
-    <div className={cx(aspect === 'square' ? 'w-40 shrink-0' : 'min-w-0 flex-1')}>
+    <div className={cx(aspect === 'square' && !fill ? 'w-40 shrink-0' : 'min-w-0 flex-1')}>
       <label
         htmlFor={id}
         className={cx(
@@ -198,7 +326,7 @@ export function ImageField({
         }}
         className={cx(
           'group relative flex items-center justify-center overflow-hidden border border-dashed text-center transition-colors focus-within:outline-2 focus-within:outline-accent-600',
-          aspect === 'wide' ? 'h-40 w-full' : 'size-40',
+          aspect === 'wide' || fill ? 'h-40 w-full' : 'size-40',
           over
             ? 'border-accent-600 bg-accent-50'
             : value
@@ -295,8 +423,7 @@ async function resize(file: File, max: number): Promise<string> {
   return canvas.toDataURL(file.type === 'image/png' ? 'image/png' : 'image/jpeg', 0.85);
 }
 
-/** A grid of icons to choose from (with the current one highlighted). */
-/** The icon field: shows the current icon; clicking it opens a searchable icon selector. */
+/** The icon field: shows the current icon and drops down a searchable list of icons. */
 export function IconPicker({
   value,
   onChange,
@@ -319,17 +446,9 @@ export function IconPicker({
   hideLabel?: boolean;
   intro?: string;
 }) {
-  const [open, setOpen] = useState(false);
-  const [q, setQ] = useState('');
   const bg = color ?? 'var(--brand-600)';
   const Current = value ? (ICONS[value] ?? ICONS.box!) : null;
-  const names = Object.keys(ICONS).filter(
-    (k) => !q || k.replace(/-/g, ' ').includes(q.toLowerCase()),
-  );
-  const close = () => {
-    setOpen(false);
-    setQ('');
-  };
+  const name = (k: string) => k.replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase());
   return (
     <div>
       {!hideLabel && (
@@ -337,30 +456,44 @@ export function IconPicker({
       )}
       {!hideLabel && intro && <p className="-mt-1 mb-1.5 text-xs text-zinc-500">{intro}</p>}
       <div className="flex items-center gap-2">
-        <button
-          type="button"
-          aria-label={hideLabel ? label : undefined}
-          onClick={() => setOpen(true)}
-          aria-haspopup="dialog"
-          className="flex h-10 min-w-0 flex-1 items-center gap-3 border border-zinc-300 bg-snow px-1.5 pe-3 text-start text-sm hover:border-zinc-500 focus-visible:outline-2 focus-visible:outline-accent-600"
-        >
-          {Current ? (
-            <span
-              className="flex size-7 shrink-0 items-center justify-center"
-              style={{ background: bg, color: contrastOn(color ?? '#0f62fe') }}
-            >
-              <Current className="size-4" />
-            </span>
-          ) : (
-            <span className="flex size-7 shrink-0 items-center justify-center border border-dashed border-zinc-300 text-zinc-400">
-              <ImageOff className="size-4" />
-            </span>
-          )}
-          <span className={cx('min-w-0 flex-1 truncate', value ? 'capitalize' : 'text-zinc-500')}>
-            {value ? value.replace(/-/g, ' ') : emptyLabel}
-          </span>
-          <ChevronRight className="size-4 shrink-0 text-zinc-400 rtl:rotate-180" />
-        </button>
+        <Listbox
+          label={label}
+          className="min-w-0 flex-1"
+          grid
+          searchable
+          searchPlaceholder="Search icons"
+          value={value ?? null}
+          onChange={onChange}
+          options={Object.keys(ICONS).map((k) => ({
+            value: k,
+            label: name(k),
+            icon: ICONS[k]!,
+          }))}
+          trigger={{
+            className:
+              'flex h-10 w-full items-center gap-3 border border-zinc-300 bg-snow px-1.5 pe-3 text-start text-sm hover:border-zinc-500 aria-expanded:border-accent-600',
+            children: (
+              <>
+                {Current ? (
+                  <span
+                    className="flex size-7 shrink-0 items-center justify-center"
+                    style={{ background: bg, color: contrastOn(color ?? '#0f62fe') }}
+                  >
+                    <Current className="size-4" />
+                  </span>
+                ) : (
+                  <span className="flex size-7 shrink-0 items-center justify-center border border-dashed border-zinc-300 text-zinc-400">
+                    <ImageOff className="size-4" />
+                  </span>
+                )}
+                <span className={cx('min-w-0 flex-1 truncate', !value && 'text-zinc-500')}>
+                  {value ? name(value) : emptyLabel}
+                </span>
+                <ChevronDown className="size-4 shrink-0 text-zinc-500" />
+              </>
+            ),
+          }}
+        />
         {onClear && value && (
           <button
             type="button"
@@ -373,62 +506,6 @@ export function IconPicker({
           </button>
         )}
       </div>
-      <Dialog
-        open={open}
-        onClose={close}
-        title="Choose an icon"
-        description="Pick the icon that stands for this on maps, in lists and in menus."
-      >
-        <div className="space-y-3">
-          <div className="relative">
-            <Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-zinc-400" />
-            <input
-              autoFocus
-              aria-label="Search icons"
-              placeholder="Search icons"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              className="h-10 w-full border border-zinc-300 bg-snow ps-9 pe-3 text-sm focus:border-accent-600 focus:outline-none"
-            />
-          </div>
-          <div
-            role="radiogroup"
-            aria-label={label}
-            className="grid max-h-[50vh] grid-cols-[repeat(auto-fill,minmax(3rem,1fr))] gap-1 overflow-y-auto border border-zinc-200 p-2"
-          >
-            {names.map((k) => {
-              const I = ICONS[k]!;
-              const on = value === k;
-              return (
-                <button
-                  key={k}
-                  type="button"
-                  role="radio"
-                  aria-checked={on}
-                  aria-label={k.replace(/-/g, ' ')}
-                  title={k.replace(/-/g, ' ')}
-                  onClick={() => {
-                    onChange(k);
-                    close();
-                  }}
-                  className={cx(
-                    'flex h-12 items-center justify-center transition-colors',
-                    on ? '' : 'text-zinc-600 hover:bg-zinc-100',
-                  )}
-                  style={on ? { background: bg, color: contrastOn(color ?? '#0f62fe') } : undefined}
-                >
-                  <I className="size-5" />
-                </button>
-              );
-            })}
-            {!names.length && (
-              <p className="col-span-full px-2 py-6 text-center text-sm text-zinc-500">
-                No icons match “{q}”.
-              </p>
-            )}
-          </div>
-        </div>
-      </Dialog>
     </div>
   );
 }
@@ -452,11 +529,19 @@ export function ColourPicker({
   swatches = true,
   hideLabel,
   intro,
+  unset,
+  unsetLabel,
+  onUnset,
 }: {
   value: string;
   onChange(v: string): void;
   label?: string;
   swatches?: boolean;
+  /** No colour chosen: `value` is what is used instead, and the field says so. */
+  unset?: boolean;
+  unsetLabel?: string;
+  /** Offered once a colour is chosen, to go back to none. */
+  onUnset?(): void;
   hideLabel?: boolean;
   intro?: string;
 }) {
@@ -494,19 +579,23 @@ export function ColourPicker({
           swatches && 'mt-2',
         )}
       >
-        <input
-          type="color"
-          aria-label="Custom colour"
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          className="size-7 shrink-0 cursor-pointer appearance-none border-0 bg-transparent p-0 [&::-moz-color-swatch]:border-0 [&::-webkit-color-swatch]:border-0 [&::-webkit-color-swatch-wrapper]:p-0"
-        />
+        <ColourPopover value={value} onChange={onChange} />
         <input
           aria-label="Hex colour"
-          value={value}
+          value={unset ? '' : value}
+          placeholder={unsetLabel}
           onChange={(e) => /^#[0-9a-f]{0,6}$/i.test(e.target.value) && onChange(e.target.value)}
-          className="h-full min-w-0 flex-1 bg-transparent font-mono text-sm uppercase focus:outline-none"
+          className="h-full min-w-0 flex-1 bg-transparent font-mono text-sm uppercase placeholder:font-sans placeholder:normal-case focus:outline-none"
         />
+        {onUnset && !unset && (
+          <button
+            type="button"
+            onClick={onUnset}
+            className="shrink-0 text-xs text-zinc-500 underline hover:text-ink"
+          >
+            Use {unsetLabel?.toLowerCase()}
+          </button>
+        )}
       </div>
     </div>
   );
@@ -558,7 +647,12 @@ export function Segmented<T extends string>({
   );
 }
 
-const LAYOUTS: { value: ExplorerConfig['layout']; label: string; text: string; art: string }[] = [
+const LAYOUTS: {
+  value: ExplorerConfig['layout'];
+  label: string;
+  text: string;
+  art: string;
+}[] = [
   {
     value: 'map',
     label: 'Map only',
@@ -598,6 +692,49 @@ const PANEL_CHOICES: Record<
   },
 };
 
+/** The three layouts as cards, each with a picture of how it will look. */
+function LayoutCards({
+  value,
+  onChange,
+}: {
+  value: ExplorerConfig;
+  onChange(v: ExplorerConfig): void;
+}) {
+  return (
+    <div role="radiogroup" aria-label="Explorer layout" className="grid gap-3 sm:grid-cols-3">
+      {LAYOUTS.map((l) => {
+        const on = value.layout === l.value;
+        return (
+          <button
+            key={l.value}
+            type="button"
+            role="radio"
+            aria-checked={on}
+            onClick={() => onChange({ ...value, layout: l.value })}
+            className={cx(
+              'border p-2.5 text-start transition-colors',
+              on
+                ? 'border-accent-600 bg-accent-50 ring-2 ring-accent-600/15'
+                : 'border-zinc-300 hover:border-zinc-500',
+            )}
+          >
+            <svg
+              viewBox="0 0 160 100"
+              className="block w-full"
+              aria-hidden
+              dangerouslySetInnerHTML={{ __html: l.art }}
+            />
+            <span className={cx('mt-2.5 block text-sm', on ? 'font-semibold' : 'font-medium')}>
+              {l.label}
+            </span>
+            <span className="mt-1 block text-xs leading-snug text-zinc-500">{l.text}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 /**
  * What people see when they open a project (map, dashboards or both) and, with both, how the
  * dashboard panel behaves. Used when creating a project and in its settings.
@@ -611,68 +748,38 @@ export function ExplorerLayoutFields({
   onChange(v: ExplorerConfig): void;
   dashboardCount?: number;
 }) {
+  const emptyWarning = value.layout === 'dashboard' && dashboardCount === 0;
   return (
-    <div className="space-y-5">
-      <div role="radiogroup" aria-label="Explorer layout" className="grid gap-3 sm:grid-cols-3">
-        {LAYOUTS.map((l) => {
-          const on = value.layout === l.value;
-          return (
-            <button
-              key={l.value}
-              type="button"
-              role="radio"
-              aria-checked={on}
-              onClick={() => onChange({ ...value, layout: l.value })}
-              className={cx(
-                'border p-2.5 text-start transition-colors',
-                on
-                  ? 'border-accent-600 bg-accent-50 ring-2 ring-accent-600/15'
-                  : 'border-zinc-300 hover:border-zinc-500',
-              )}
-            >
-              <svg
-                viewBox="0 0 160 100"
-                className="block w-full"
-                aria-hidden
-                dangerouslySetInnerHTML={{ __html: l.art }}
-              />
-              <span className={cx('mt-2.5 block text-sm', on ? 'font-semibold' : 'font-medium')}>
-                {l.label}
-              </span>
-              <span className="mt-1 block text-xs leading-snug text-zinc-500">{l.text}</span>
-            </button>
-          );
-        })}
-      </div>
-      {value.layout === 'both' && (
-        <div className="space-y-4 border-t border-zinc-200 pt-5">
-          <ChoiceCards
-            label="When a map layer is on"
-            intro="Picking a layer can give the map the full width"
-            value={value.hideOnLayer ? 'hide' : 'keep'}
-            onChange={(v) => onChange({ ...value, hideOnLayer: v === 'hide' })}
-            options={LAYER_CHOICES}
-          />
-          <ChoiceCards
-            label="Open with the dashboard panel"
-            intro="How the panel starts when someone opens the project"
-            value={value.panelStart}
-            onChange={(panelStart) => onChange({ ...value, panelStart })}
-            options={PANEL_CHOICES}
-          />
-        </div>
-      )}
-      {value.layout !== 'both' && (
-        <p className="bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800">
-          {value.layout === 'map'
-            ? 'Dashboards are not shown in this layout. Map layers and overlays still are.'
-            : 'The map and its layers are not shown in this layout.'}
-          {value.layout === 'dashboard' &&
-            dashboardCount === 0 &&
-            ' This project has no dashboards yet, so people will see an empty page until you add one.'}
+    <>
+      <SettingRow title="Layout" help="What people see first">
+        <LayoutCards value={value} onChange={onChange} />
+      </SettingRow>
+      {emptyWarning && (
+        <p className="bg-accent-50 px-3 py-2 text-xs leading-relaxed text-accent-800">
+          This project has no dashboards yet, so people will see an empty page until you add one.
         </p>
       )}
-    </div>
+      {value.layout === 'both' && (
+        <>
+          <YesNo
+            title="When a map layer is on"
+            help="Picking a layer can give the map the full width"
+            checked={value.hideOnLayer}
+            onChange={(hideOnLayer) => onChange({ ...value, hideOnLayer })}
+            yes={LAYER_CHOICES.hide}
+            no={LAYER_CHOICES.keep}
+          />
+          <SettingRow title="Dashboard panel" help="How it starts when the project opens">
+            <ChoiceSelect
+              label="Dashboard panel"
+              value={value.panelStart}
+              options={PANEL_CHOICES}
+              onChange={(panelStart) => onChange({ ...value, panelStart })}
+            />
+          </SettingRow>
+        </>
+      )}
+    </>
   );
 }
 
@@ -689,8 +796,46 @@ const plural = (n: number, unit: ReportingPeriod['unit']) =>
 const spans = (p: Pick<ReportingPeriod, 'unit' | 'n'>) =>
   `${p.n < 0 ? 'Last' : 'Next'} ${Math.abs(p.n).toLocaleString()} ${plural(p.n, p.unit)}`;
 
+/** Hours each unit stands for when looking back, as the explorer counts them. */
+const UNIT_HOURS = { hours: 1, days: 24, weeks: 168, months: 720, years: 8760 } as const;
 /**
- * The reporting periods a project offers in its dashboards and map layers, as a table: each one
+ * The dates a period covers if picked today, worked out as the explorer does: looking back is a
+ * window ending now (a month is 30 days, a year 365), looking ahead runs from today.
+ */
+function covers({ unit, n }: Pick<ReportingPeriod, 'unit' | 'n'>, now: Date): string {
+  let from = now;
+  let to = new Date(now);
+  if (n < 0)
+    from = new Date(now.getTime() - Math.min(-n * UNIT_HOURS[unit], 3650 * 24) * 3_600_000);
+  else if (unit === 'hours') to.setHours(to.getHours() + n);
+  else if (unit === 'days') to.setDate(to.getDate() + n);
+  else if (unit === 'weeks') to.setDate(to.getDate() + n * 7);
+  else if (unit === 'months') to.setMonth(to.getMonth() + n);
+  else to.setFullYear(to.getFullYear() + n);
+  const format = new Intl.DateTimeFormat(undefined, {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    ...(unit === 'hours' && { hour: 'numeric', minute: '2-digit', hour12: true }),
+  });
+  // Both ends in full; some languages write am and pm small.
+  return [from, to]
+    .map((d) => format.format(d).replace(/\b[ap]m\b/g, (m) => m.toUpperCase()))
+    .join(' – ');
+}
+
+/** The time now, kept up to date while the page is open. */
+function useClock(): Date {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 10_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return now;
+}
+
+/**
+ * The reporting periods a project offers in its dashboards and map layers, as a list: each one
  * is added or edited in a window, can be hidden without deleting, and people may also be allowed
  * to pick their own dates.
  */
@@ -702,38 +847,98 @@ export function ReportingFields({
   onChange(v: ReportingConfig): void;
 }) {
   const [editing, setEditing] = useState<ReportingPeriod | 'new' | null>(null);
+  const now = useClock();
   const update = (id: string, patch: Partial<ReportingPeriod>) =>
     onChange({
       ...value,
       periods: value.periods.map((p) => (p.id === id ? { ...p, ...patch } : p)),
     });
+  const iconButton = 'p-1 text-zinc-500 hover:text-ink';
   return (
-    <div className="space-y-5">
-      <ChoiceCards
-        label="Reporting period picker"
-        intro="Whether people can choose the time period for dashboards and map layers"
-        value={value.enabled ? 'on' : 'off'}
-        onChange={(v) => onChange({ ...value, enabled: v === 'on' })}
-        options={{
-          on: {
-            label: 'Enabled',
-            text: 'People choose the period from the list below.',
-            icon: Calendar,
-          },
-          off: {
-            label: 'Disabled',
-            text: 'Every widget and layer keeps its own period.',
-            icon: CalendarOff,
-          },
+    <>
+      <YesNo
+        title="Time period picker"
+        help="Whether people can choose the period"
+        checked={value.enabled}
+        onChange={(enabled) => onChange({ ...value, enabled })}
+        yes={{
+          label: 'Enabled',
+          text: 'People choose the period from the list below.',
+          icon: Calendar,
+        }}
+        no={{
+          label: 'Disabled',
+          text: 'Every widget and layer keeps its own period.',
+          icon: CalendarOff,
         }}
       />
       {value.enabled && (
-        <div>
-          <div className="mb-1 flex items-center justify-between gap-3">
-            <div className="text-xs font-medium tracking-wide text-zinc-600">
-              Periods people can pick
-            </div>
-            <div className="flex items-center gap-3">
+        <>
+          <SettingRow
+            title="Periods"
+            help="What the picker offers, with the dates each covers today"
+          >
+            {value.periods.length === 0 ? (
+              <p className="bg-zinc-50 px-3 py-2 text-xs text-zinc-600">No periods yet.</p>
+            ) : (
+              <ul className="divide-y divide-zinc-100 border border-zinc-200">
+                {value.periods.map((p) => (
+                  <li key={p.id} className="flex items-center gap-3 py-1.5 ps-3 pe-2 text-sm">
+                    <span className={cx('min-w-0 flex-1', p.hidden && 'text-zinc-400')}>
+                      {p.label}
+                      <span className="num ms-2 text-xs text-zinc-500">
+                        {spans(p)} · {covers(p, now)}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`Edit ${p.label}`}
+                      title="Edit"
+                      onClick={() => setEditing(p)}
+                      className={iconButton}
+                    >
+                      <Pencil className="size-4" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={p.hidden ? `Show ${p.label}` : `Hide ${p.label}`}
+                      aria-pressed={!!p.hidden}
+                      title={
+                        p.hidden
+                          ? 'Hidden: click to offer it again'
+                          : 'Hide from the menu without deleting'
+                      }
+                      onClick={() => update(p.id, { hidden: p.hidden ? undefined : true })}
+                      className={cx(iconButton, p.hidden && 'text-amber-700')}
+                    >
+                      {p.hidden ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete ${p.label}`}
+                      title="Delete"
+                      onClick={async () =>
+                        (await confirmDialog(`Delete the period “${p.label}”?`)) &&
+                        onChange({ ...value, periods: value.periods.filter((x) => x.id !== p.id) })
+                      }
+                      className="p-1 text-zinc-500 hover:text-red-700"
+                    >
+                      <Trash2 className="size-4" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="mt-2 flex items-center justify-between gap-3">
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={Plus}
+                disabled={value.periods.length >= 12}
+                onClick={() => setEditing('new')}
+              >
+                Add a period
+              </Button>
               <button
                 type="button"
                 className="text-xs text-zinc-500 underline hover:text-ink"
@@ -745,106 +950,25 @@ export function ReportingFields({
               >
                 Reset to the standard periods
               </button>
-              <Button
-                size="sm"
-                icon={Plus}
-                disabled={value.periods.length >= 12}
-                onClick={() => setEditing('new')}
-              >
-                Add a period
-              </Button>
             </div>
-          </div>
-          <p className="mb-3 text-xs text-zinc-500">
-            These appear in the reporting period menu of the explorer, for dashboards and map
-            layers. A hidden period stays in the list but is not offered.
-          </p>
-          {value.periods.length === 0 ? (
-            <p className="bg-zinc-50 px-3 py-2 text-xs text-zinc-600">
-              No periods yet. Widgets and layers keep their own period unless people pick custom
-              dates.
-            </p>
-          ) : (
-            <Panel flush>
-              <Table head={['Name', 'Covers', 'How far', '']}>
-                {value.periods.map((p) => (
-                  <tr key={p.id} className="border-t border-zinc-100">
-                    <Td className={cx('font-medium', p.hidden && 'text-zinc-400')}>{p.label}</Td>
-                    <Td className={p.hidden ? 'text-zinc-400' : undefined}>{spans(p)}</Td>
-                    <Td className={cx('num', p.hidden && 'text-zinc-400')}>
-                      {p.n > 0 ? `+${p.n}` : p.n}
-                    </Td>
-                    <Td>
-                      <span className="flex items-center justify-end gap-1">
-                        <button
-                          type="button"
-                          aria-label={`Edit ${p.label}`}
-                          title="Edit"
-                          onClick={() => setEditing(p)}
-                          className="p-1 text-zinc-500 hover:text-ink"
-                        >
-                          <Pencil className="size-4" />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={p.hidden ? `Show ${p.label}` : `Hide ${p.label}`}
-                          aria-pressed={!!p.hidden}
-                          title={
-                            p.hidden
-                              ? 'Hidden: click to offer it again'
-                              : 'Hide from the menu without deleting'
-                          }
-                          onClick={() => update(p.id, { hidden: p.hidden ? undefined : true })}
-                          className={cx(
-                            'p-1 hover:text-ink',
-                            p.hidden ? 'text-amber-700' : 'text-zinc-500',
-                          )}
-                        >
-                          {p.hidden ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Delete ${p.label}`}
-                          title="Delete"
-                          onClick={async () =>
-                            (await confirmDialog(`Delete the period “${p.label}”?`)) &&
-                            onChange({
-                              ...value,
-                              periods: value.periods.filter((x) => x.id !== p.id),
-                            })
-                          }
-                          className="p-1 text-zinc-500 hover:text-red-700"
-                        >
-                          <Trash2 className="size-4" />
-                        </button>
-                      </span>
-                    </Td>
-                  </tr>
-                ))}
-              </Table>
-            </Panel>
-          )}
-        </div>
-      )}
-      {value.enabled && (
-        <ChoiceCards
-          label="Custom dates"
-          intro="Whether people can also choose their own start and end date"
-          value={value.allowCustom ? 'yes' : 'no'}
-          onChange={(v) => onChange({ ...value, allowCustom: v === 'yes' })}
-          options={{
-            yes: {
+          </SettingRow>
+          <YesNo
+            title="Custom dates"
+            help="Their own start and end date"
+            checked={value.allowCustom}
+            onChange={(allowCustom) => onChange({ ...value, allowCustom })}
+            yes={{
               label: 'Allow custom dates',
               text: 'People can pick any range as well as the periods above.',
               icon: Calendar,
-            },
-            no: {
+            }}
+            no={{
               label: 'Only these periods',
               text: 'People choose from the list and nothing else.',
               icon: Lock,
-            },
-          }}
-        />
+            }}
+          />
+        </>
       )}
       {editing && (
         <PeriodDialog
@@ -862,7 +986,7 @@ export function ReportingFields({
           }}
         />
       )}
-    </div>
+    </>
   );
 }
 
@@ -949,7 +1073,9 @@ function PeriodDialog({
           />
         </Field>
         {valid && (
-          <p className="bg-zinc-50 px-3 py-2 text-sm text-zinc-700">{spans({ unit, n: num })}</p>
+          <p className="bg-zinc-50 px-3 py-2 text-sm text-zinc-700">
+            {spans({ unit, n: num })}: {covers({ unit, n: num }, new Date())}
+          </p>
         )}
       </div>
     </Dialog>
@@ -962,6 +1088,13 @@ const RATE_LABEL: Record<number, string> = {
   60: 'Every minute',
   300: 'Every 5 minutes',
   900: 'Every 15 minutes',
+};
+const RATE_TEXT: Record<number, string> = {
+  0: 'Nothing refreshes until someone picks a rate for their visit.',
+  30: 'The freshest data, with the most requests.',
+  60: 'Close to live.',
+  300: 'A good fit for most projects.',
+  900: 'For data that changes slowly.',
 };
 
 /**
@@ -976,63 +1109,63 @@ export function RefreshFields({
   onChange(v: RefreshConfig): void;
 }) {
   return (
-    <div className="space-y-5">
-      <ChoiceCards
-        label="Auto-refresh"
-        intro="Whether dashboards and map layers refresh themselves, and whether people can change it"
-        value={value.enabled ? 'on' : 'off'}
-        onChange={(v) => onChange({ ...value, enabled: v === 'on' })}
-        options={{
-          on: {
-            label: 'Enabled',
-            text: 'Data refreshes by itself. People can change the rate for their visit.',
-            icon: RefreshCw,
-          },
-          off: {
-            label: 'Disabled',
-            text: 'No auto-refresh and no refresh controls.',
-            icon: RefreshCwOff,
-          },
+    <>
+      <YesNo
+        title="Auto-refresh"
+        help="For dashboards and map layers"
+        checked={value.enabled}
+        onChange={(enabled) => onChange({ ...value, enabled })}
+        yes={{
+          label: 'Enabled',
+          text: 'Data refreshes by itself. People can change the rate for their visit.',
+          icon: RefreshCw,
+        }}
+        no={{
+          label: 'Disabled',
+          text: 'No auto-refresh and no refresh controls.',
+          icon: RefreshCwOff,
         }}
       />
       {value.enabled && (
         <>
-          <Field
-            label="Default rate"
-            intro="What everyone starts at each time they open or reload the project"
+          <SettingRow
+            title="Refresh rate"
+            help="What everyone starts at when they open the project"
           >
-            <Select
-              icon={RefreshCw}
+            <ChoiceSelect
+              label="Refresh rate"
               value={String(value.every)}
-              onChange={(e) => onChange({ ...value, every: Number(e.target.value) })}
-            >
-              {REFRESH_RATES.map((r) => (
-                <option key={r} value={String(r)}>
-                  {RATE_LABEL[r]}
-                </option>
-              ))}
-            </Select>
-          </Field>
-          <ChoiceCards
-            label="When the tab is in the background"
-            intro="Pausing saves data and battery for people who leave the page open"
-            value={value.pauseHidden ? 'pause' : 'keep'}
-            onChange={(v) => onChange({ ...value, pauseHidden: v === 'pause' })}
-            options={{
-              pause: {
-                label: 'Pause',
-                text: 'Stop refreshing until they come back to the tab.',
-                icon: EyeOff,
-              },
-              keep: {
-                label: 'Keep refreshing',
-                text: 'Refresh even when the tab is hidden.',
-                icon: Eye,
-              },
+              options={Object.fromEntries(
+                REFRESH_RATES.map((r) => [
+                  String(r),
+                  {
+                    label: RATE_LABEL[r]!,
+                    text: RATE_TEXT[r]!,
+                    icon: r ? RefreshCw : RefreshCwOff,
+                  },
+                ]),
+              )}
+              onChange={(every) => onChange({ ...value, every: Number(every) })}
+            />
+          </SettingRow>
+          <YesNo
+            title="When the tab is in the background"
+            help="For people who leave the page open"
+            checked={value.pauseHidden}
+            onChange={(pauseHidden) => onChange({ ...value, pauseHidden })}
+            yes={{
+              label: 'Pause',
+              text: 'Stop refreshing until they come back, to save data and battery.',
+              icon: EyeOff,
+            }}
+            no={{
+              label: 'Keep refreshing',
+              text: 'Refresh even when the tab is hidden.',
+              icon: Eye,
             }}
           />
         </>
       )}
-    </div>
+    </>
   );
 }

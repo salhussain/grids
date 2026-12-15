@@ -159,7 +159,7 @@ const fr: Catalog = {
       settings: 'Paramètres',
       help: 'Aide',
       home: 'Accueil',
-      myWork: 'Mon travail',
+      myWork: 'Mes tâches',
       people: 'Personnes',
       structure: 'Structure',
       entityTypes: 'Types d’entité',

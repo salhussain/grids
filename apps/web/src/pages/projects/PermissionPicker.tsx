@@ -1,20 +1,22 @@
 import { cx } from '@grids/ui';
 import type { PermissionGroupDto } from '@grids/schema';
 import { ChevronDown, ChevronRight, Search } from 'lucide-react';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 
 /**
  * Picks the permissions a member holds, from the permission tree: tick any number of them.
  * Everything below a ticked permission is covered by it and shown ticked.
+ * With `single` it picks exactly one (a parent, say): the tree starts open and choosing closes it.
  */
-export function PermissionPicker({ groups, value, onChange }: { groups: PermissionGroupDto[]; value: string[]; onChange(v: string[]): void }) {
+export function PermissionPicker({ groups, value, onChange, single, placeholder }: { groups: PermissionGroupDto[]; value: string[]; onChange(v: string[]): void; single?: boolean; placeholder?: string }) {
+  const radios = useId();
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(single ? groups.flatMap((g) => g.parent ?? []) : []));
   const children = (parent: string | null) => groups.filter((g) => g.parent === parent);
   const toggle = (id: string) => onChange(value.includes(id) ? value.filter((v) => v !== id) : [...value, id]);
   const names = value.flatMap((id) => groups.find((g) => g.id === id)?.name ?? []);
-  const label = !names.length ? 'Select permissions' : names.length === 1 ? names[0]! : `${names.length} permissions`;
+  const label = !names.length ? (placeholder ?? (single ? 'Select a permission' : 'Select permissions')) : names.length === 1 ? names[0]! : `${names.length} permissions`;
   const term = q.trim().toLowerCase();
 
   const row = (g: PermissionGroupDto, covered: boolean, depth: number) => {
@@ -32,11 +34,15 @@ export function PermissionPicker({ groups, value, onChange }: { groups: Permissi
             <span className="size-5" />
           )}
           <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-sm">
-            <input type="checkbox" className="size-4 accent-accent-600 disabled:opacity-60" checked={own || covered} disabled={covered && !own} title={covered && !own ? 'Included through a parent permission' : undefined} onChange={() => toggle(g.id)} />
+            {single ? (
+              <input type="radio" name={radios} className="size-4 accent-accent-600" checked={own} onChange={() => onChange([g.id])} onClick={() => setOpen(false)} />
+            ) : (
+              <input type="checkbox" className="size-4 accent-accent-600 disabled:opacity-60" checked={own || covered} disabled={covered && !own} title={covered && !own ? 'Included through a parent permission' : undefined} onChange={() => toggle(g.id)} />
+            )}
             <span className="truncate">{g.name}</span>
           </label>
         </div>
-        {isOpen && !term && <ul>{kids.map((k) => row(k, covered || own, depth + 1))}</ul>}
+        {isOpen && !term && <ul>{kids.map((k) => row(k, !single && (covered || own), depth + 1))}</ul>}
       </li>
     );
   };

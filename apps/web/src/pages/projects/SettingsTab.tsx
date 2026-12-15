@@ -12,13 +12,13 @@ import {
   ROOT_PARENT,
   attributeProblem,
 } from '@grids/schema';
-import { confirmDialog, DatePicker, Listbox, Button, Dialog, ErrorNotice, Field, Input, Panel, Select, Table, Tag, Td, Textarea, cx, useToast, SectionHead, EmptyState } from '@grids/ui';
-import { Archive, ArrowDown, ArrowUp, Asterisk, EyeOff, ArchiveRestore, Ban, Calendar, Check, Hash, Link2, ListChecks, ListPlus, Mail, MapPin, Percent, Phone, ToggleLeft, Type, Pencil, Pentagon, Plus, Spline, Lock, Trash2, UserPlus, UserRound, X, type LucideIcon } from 'lucide-react';
+import { confirmDialog, DatePicker, Listbox, Button, Dialog, ErrorNotice, Field, Input, Panel, Select, Table, Tag, Td, Textarea, cx, useToast, SectionHead } from '@grids/ui';
+import { Archive, ArrowDown, ArrowUp, Asterisk, EyeOff, ArchiveRestore, Ban, Calendar, Check, Hash, Link2, ListChecks, ListPlus, Mail, MapPin, Percent, Phone, ToggleLeft, Type, Pencil, Pentagon, Plus, Spline, Lock, Trash2, UserPlus, UserRound, X, Infinity as InfinityIcon, Network, type LucideIcon, Eye } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { api } from '../../api';
 import { useWorkspace } from '../../session';
 import { ICONS, iconOf, useProject } from './context';
-import { ChoiceCards, ColourPicker, IconPicker, Segmented } from './fields';
+import { bigTrigger, ChoiceSelect, ColourPicker, IconPicker, Segmented, SettingRow } from './fields';
 import { useTypes } from './EntitiesTab';
 import { PermissionGroupsPanel, usePermissionGroups } from './permissions';
 import { PermissionPicker } from './PermissionPicker';
@@ -181,7 +181,7 @@ export function Types() {
   };
   return (
     <>
-      <SectionHead title="Entity types" description="The kinds of things this project tracks, and where they sit in the hierarchy." actions={can('manager') ? <Button size="sm" icon={Plus} onClick={() => setEditing('new')}>Add type</Button> : undefined} />
+      <SectionHead title="Entity types" description="The kinds of things this project tracks, and where they sit in the hierarchy." actions={can('manager') ? <Button icon={Plus} onClick={() => setEditing('new')}>Add type</Button> : undefined} />
       <ErrorNotice error={removeType.error} />
       <Panel flush>
       <Table head={['Type', 'Parent', 'Entities', '']}>
@@ -192,9 +192,10 @@ export function Types() {
               <Td>
                 <span className="flex items-center gap-2 font-medium">
                   <Icon className="size-4" style={{ color: t.color }} /> {t.name}
+                  <span aria-hidden className="text-zinc-400">·</span>
+                  <span className="font-mono text-[11px] font-normal text-zinc-500">{t.key}</span>
                   {t.orgId && <Tag>Organisation</Tag>}
                 </span>
-                <span className="ms-6 font-mono text-[11px] text-zinc-500">{t.key}</span>
               </Td>
               <Td>
                 {[...(t.parentTypes.includes(ROOT_PARENT) || !t.parentTypes.length ? ['Project'] : []), ...t.parentTypes.filter((k) => k !== ROOT_PARENT)].join(', ')}
@@ -260,7 +261,8 @@ export function TypeDialog({ adapter, type, all, onClose }: { adapter: TypeAdapt
     name: type?.name ?? '',
     plural: type?.plural ?? '',
     icon: type?.icon ?? 'box',
-    color: type?.color ?? adapter.color,
+    // null = no colour of its own: the project's is used, and followed when it changes.
+    color: (type ? (type.followsProject ? null : type.color) : adapter.organisation ? adapter.color : null) as string | null,
     geometry: type?.geometry ?? 'none',
     marker: type?.marker ?? { style: 'dot' as MarkerStyle, rotateBy: null },
     // A type saved with no parents sat at the project level.
@@ -282,6 +284,7 @@ export function TypeDialog({ adapter, type, all, onClose }: { adapter: TypeAdapt
     <Dialog
       open
       onClose={onClose}
+      wide="xl"
       title={type ? `Edit ${type.name}` : 'New entity type'}
       description="The kind of thing this project tracks, how it looks, and what you record about it."
       footer={
@@ -289,62 +292,86 @@ export function TypeDialog({ adapter, type, all, onClose }: { adapter: TypeAdapt
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={() => save.mutate()} loading={save.isPending} disabled={!f.key || !f.name || !f.plural || !f.parentTypes.length}>
+          <Button onClick={() => save.mutate()} loading={save.isPending} disabled={!f.key || !f.name || !f.plural || !f.parentTypes.length || f.maxPerProject === 0}>
             {type ? 'Save changes' : 'Create type'}
           </Button>
         </>
       }
     >
-      <div>
+      <div className="@container space-y-5">
         <ErrorNotice error={save.error} />
-        <div className="space-y-5">
-          <Field label="Name" required intro="Singular, e.g. Facility">
-            <Input icon={Type} autoFocus placeholder="e.g. Facility" value={f.name} onChange={(e) => setName(e.target.value)} />
-          </Field>
-          <div className="space-y-5">
-            <Field label="Plural" intro="Used in lists and menus">
-              <Input
-                icon={ListPlus}
-                placeholder="e.g. Facilities"
-                value={f.plural}
-                onChange={(e) => {
-                  setPluralEdited(true);
-                  setF({ ...f, plural: e.target.value });
-                }}
-              />
-            </Field>
-            <Field label="Key" intro={type ? 'Fixed once created' : 'Used in links and imports'}>
-              <Input icon={Hash} placeholder="facility" value={f.key} onChange={(e) => setF({ ...f, key: slug(e.target.value) })} disabled={!!type} className="font-mono" />
-            </Field>
-          </div>
 
-          <div className="space-y-5">
-            <ColourPicker intro="Colour of this type on lists and maps" swatches={false} value={f.color} onChange={(color) => setF({ ...f, color })} />
-            <IconPicker intro="Icon of this type on lists and maps" value={f.icon} color={f.color} onChange={(icon) => setF({ ...f, icon })} />
-          </div>
-
-          <Field label="Parent type" required intro="Where it can be placed, to build the hierarchy (project › province › district › facility)">
-            <Listbox
-              value={null}
-              values={f.parentTypes}
-              onChangeMany={(parentTypes) => setF({ ...f, parentTypes })}
-              placeholder="Choose where it can sit"
-              options={[
-                { value: ROOT_PARENT, label: 'Project', icon: iconOf(adapter.root.icon) },
-                ...all.filter((t) => t.key !== type?.key).map((t) => ({ value: t.key, label: t.name, icon: iconOf(t.icon) })),
-              ]}
+        <SettingRow title="Name" required help="Singular, e.g. Facility">
+          <Input icon={Type} aria-label="Name" autoFocus placeholder="e.g. Facility" value={f.name} onChange={(e) => setName(e.target.value)} />
+        </SettingRow>
+        <SettingRow title="Plural" help="Used in lists and menus">
+          <Input
+            icon={ListPlus}
+            aria-label="Plural"
+            placeholder="e.g. Facilities"
+            value={f.plural}
+            onChange={(e) => {
+              setPluralEdited(true);
+              setF({ ...f, plural: e.target.value });
+            }}
+          />
+        </SettingRow>
+        <SettingRow title="Key" help={type ? 'Fixed once created' : 'Used in links and imports'}>
+          <Input icon={Hash} aria-label="Key" placeholder="facility" value={f.key} onChange={(e) => setF({ ...f, key: slug(e.target.value) })} disabled={!!type} className="font-mono" />
+        </SettingRow>
+        <SettingRow title="Icon and colour" help="How this type looks on lists and maps">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <IconPicker hideLabel label="Icon" value={f.icon} color={f.color ?? adapter.color} onChange={(icon) => setF({ ...f, icon })} />
+            <ColourPicker
+              hideLabel
+              swatches={false}
+              value={f.color ?? adapter.color}
+              {...(!adapter.organisation && { unset: f.color === null, unsetLabel: 'Default', onUnset: () => setF({ ...f, color: null }) })}
+              onChange={(color) => setF({ ...f, color })}
             />
-          </Field>
-
-          {!adapter.organisation && (
-          <Field label="Limit per project" intro="Most entities one project may hold of this type. Leave empty for no limit">
-            <Input icon={Ban} type="number" min={1} placeholder="No limit" value={f.maxPerProject ?? ''} onChange={(e) => setF({ ...f, maxPerProject: e.target.value === '' ? null : Math.max(1, Math.floor(Number(e.target.value))) })} />
-          </Field>
-          )}
-
-          <ChoiceCards
+          </div>
+        </SettingRow>
+        <SettingRow title="Parent type" required help="Where it can be placed, to build the hierarchy (project › province › district › facility)">
+          <Listbox
+            label="Parent type"
+            value={null}
+            values={f.parentTypes}
+            onChangeMany={(parentTypes) => setF({ ...f, parentTypes })}
+            checkboxes
+            trigger={bigTrigger(
+              Network,
+              f.parentTypes.length
+                ? f.parentTypes.map((k) => (k === ROOT_PARENT ? 'Project' : (all.find((t) => t.key === k)?.name ?? k))).join(', ')
+                : 'Choose where it can sit',
+              f.parentTypes.length > 1 ? 'It can sit under any of these' : f.parentTypes.length ? 'It can sit under this one' : 'Tick one or more',
+            )}
+            options={[
+              { value: ROOT_PARENT, label: 'Project', icon: iconOf(adapter.root.icon) },
+              ...all.filter((t) => t.key !== type?.key).map((t) => ({ value: t.key, label: t.name, icon: iconOf(t.icon) })),
+            ]}
+          />
+        </SettingRow>
+        {!adapter.organisation && (
+          <SettingRow title="Limit per project" help="Most entities of this type in one project">
+            <ChoiceSelect
+              label="Limit per project"
+              value={f.maxPerProject === null ? 'none' : 'limited'}
+              onChange={(v) => setF({ ...f, maxPerProject: v === 'none' ? null : (f.maxPerProject ?? (type?.count || 10)) })}
+              options={{
+                none: { label: 'No limit', text: 'Add as many as you like', icon: InfinityIcon },
+                limited: { label: 'Limited', text: 'Set the most one project may hold', icon: Ban },
+              }}
+            />
+          </SettingRow>
+        )}
+        {!adapter.organisation && f.maxPerProject !== null && (
+          <SettingRow title="Maximum number" required help={f.maxPerProject ? `A project can hold up to ${f.maxPerProject} of these` : 'Enter a number, 1 or more, to save'}>
+            <Input icon={Hash} aria-label="Most per project" placeholder="e.g. 10" type="number" min={1} value={f.maxPerProject || ''} onChange={(e) => setF({ ...f, maxPerProject: e.target.value === '' ? 0 : Math.max(1, Math.floor(Number(e.target.value))) })} />
+          </SettingRow>
+        )}
+        <SettingRow title="Shown on the map?" help="Whether places of this type have a position">
+          <ChoiceSelect
             label="Shown on the map?"
-            intro="Whether places of this type have a position"
             value={f.geometry === 'none' ? 'no' : 'yes'}
             onChange={(v) => setF({ ...f, geometry: v === 'no' ? 'none' : f.geometry === 'none' ? 'point' : f.geometry })}
             options={{
@@ -352,10 +379,11 @@ export function TypeDialog({ adapter, type, all, onClose }: { adapter: TypeAdapt
               yes: { label: 'Yes', text: 'Each one has a place that can be shown on the map', icon: MapPin },
             }}
           />
-          {f.geometry !== 'none' && (
-            <ChoiceCards
-              label="What is its shape?"
-              intro="A specific spot, or something that covers a wider range"
+        </SettingRow>
+        {f.geometry !== 'none' && (
+          <SettingRow title="Shape" help="A specific spot, or something that covers a wider range">
+            <ChoiceSelect
+              label="Shape"
               value={f.geometry}
               onChange={(geometry) => setF({ ...f, geometry })}
               options={{
@@ -364,22 +392,11 @@ export function TypeDialog({ adapter, type, all, onClose }: { adapter: TypeAdapt
                 line: { label: 'Line', text: 'A route or path, like a road, river or pipeline', icon: Spline },
               }}
             />
-          )}
-          <section className="space-y-4 border-t border-zinc-200 pt-5">
-            <>
-              <div className="flex flex-wrap items-end justify-between gap-3">
-                <div>
-                  <div className="text-sm font-semibold">Attributes</div>
-                  <p className="mt-0.5 text-xs text-zinc-500">What you record about each {f.name.toLowerCase() || 'one'}.</p>
-                </div>
-                {attrs.length > 0 && (
-                  <Button variant="secondary" size="sm" icon={Plus} onClick={() => setAttrDialog({ index: null, value: { key: '', label: '', type: 'text' } })}>
-                    Add attribute
-                  </Button>
-                )}
-              </div>
-              {attrs.length ? (
-                <ul className="divide-y divide-zinc-100 border border-zinc-200 bg-snow">
+          </SettingRow>
+        )}
+        <SettingRow title="Attributes" help={`What you record about each ${f.name.toLowerCase() || 'one'}, such as population, opening date or status`}>
+          {attrs.length > 0 && (
+                <ul className="divide-y divide-zinc-100 border border-b-0 border-zinc-300 bg-snow">
                   {attrs.map((a, i) => {
                     const TI = ATTR_TYPE[a.type].icon;
                     return (
@@ -405,34 +422,37 @@ export function TypeDialog({ adapter, type, all, onClose }: { adapter: TypeAdapt
                     );
                   })}
                 </ul>
-              ) : (
-                <EmptyState
-                  icon={ListPlus}
-                  title="No attributes yet"
-                  action={
-                    <Button icon={Plus} onClick={() => setAttrDialog({ index: null, value: { key: '', label: '', type: 'text' } })}>
-                      Add your first attribute
-                    </Button>
-                  }
-                >
-                  Attributes are the facts you record about each {f.name.toLowerCase() || 'one'}, such as population, opening date or status. They appear on its page and can be filled in from forms.
-                </EmptyState>
-              )}
-              {attrDialog && (
-                <AttributeDialog
-                  value={attrDialog.value}
-                  isNew={attrDialog.index === null}
-                  takenKeys={attrs.filter((_, j) => j !== attrDialog.index).map((x) => x.key)}
-                  onClose={() => setAttrDialog(null)}
-                  onSave={(a) => {
-                    setAttrs(attrDialog.index === null ? [...attrs, a] : attrs.map((x, j) => (j === attrDialog.index ? a : x)));
-                    setAttrDialog(null);
-                  }}
-                />
-              )}
-            </>
-          </section>
-        </div>
+          )}
+          <button
+            type="button"
+            className={cx(
+              'flex w-full items-center gap-3 border border-zinc-300 bg-snow px-3 py-2 text-start transition-colors hover:border-accent-600 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-600',
+              !attrs.length && 'border-dashed',
+            )}
+            onClick={() => setAttrDialog({ index: null, value: { key: '', label: '', type: 'text' } })}
+          >
+            <Plus className="size-5 shrink-0 text-accent-600" aria-hidden />
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium">Add attribute</span>
+              <span className="block text-xs text-zinc-500">
+                {attrs.length ? 'Record one more thing about each one' : 'None yet. They show on each one’s page and can be filled in from forms'}
+              </span>
+            </span>
+          </button>
+          {attrDialog && (
+            <AttributeDialog
+              organisation={!!adapter.organisation}
+              value={attrDialog.value}
+              isNew={attrDialog.index === null}
+              takenKeys={attrs.filter((_, j) => j !== attrDialog.index).map((x) => x.key)}
+              onClose={() => setAttrDialog(null)}
+              onSave={(a) => {
+                setAttrs(attrDialog.index === null ? [...attrs, a] : attrs.map((x, j) => (j === attrDialog.index ? a : x)));
+                setAttrDialog(null);
+              }}
+            />
+          )}
+        </SettingRow>
       </div>
     </Dialog>
   );
@@ -461,7 +481,6 @@ const ATTR_TYPE: Record<AttributeDef['type'], { label: string; text: string; ico
 };
 const ATTR_TYPE_OPTIONS = ATTRIBUTE_TYPES.map((t) => ({ value: t, label: ATTR_TYPE[t].label, description: ATTR_TYPE[t].text, icon: ATTR_TYPE[t].icon, text: `${t} ${ATTR_TYPE[t].label}` }));
 
-const fieldInput = 'h-9 w-full border border-zinc-300 bg-snow px-3 text-sm focus:border-accent-600 focus:outline-none';
 const snake = (v: string) => v.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
 
 /** The choices of a select attribute: one box each, Enter adds the next, pasting several lines adds them all. */
@@ -475,7 +494,7 @@ function OptionsEditor({ options, onChange }: { options: string[]; onChange(o: s
   };
   const dupe = (i: number) => !!rows[i]?.trim() && rows.findIndex((x) => x.trim() === rows[i]!.trim()) !== i;
   return (
-    <Field label="Options" required intro="The choices people can pick from">
+    <SettingRow title="Options" required help="The choices people can pick from. Enter adds the next">
       <div className="space-y-2">
         {rows.map((o, i) => (
           <div key={i} className="flex items-center gap-2">
@@ -530,7 +549,7 @@ function OptionsEditor({ options, onChange }: { options: string[]; onChange(o: s
           Add option
         </Button>
       </div>
-    </Field>
+    </SettingRow>
   );
 }
 
@@ -539,30 +558,33 @@ function DefaultInput({ a, onChange }: { a: AttributeDef; onChange(v: AttributeD
   const v = a.default;
   if (a.type === 'boolean')
     return (
-      <Listbox
+      <ChoiceSelect
         label="Default"
-        value={v === undefined ? 'none' : String(v)}
-        onChange={(x) => onChange(x === 'none' ? undefined : x === 'true')}
-        options={[
-          { value: 'none', label: 'None' },
-          { value: 'true', label: 'Yes' },
-          { value: 'false', label: 'No' },
-        ]}
+        value={v === undefined ? 'none' : v ? 'yes' : 'no'}
+        onChange={(x) => onChange(x === 'none' ? undefined : x === 'yes')}
+        options={{
+          none: { label: 'None', text: 'Starts unanswered', icon: Ban },
+          yes: { label: 'Yes', text: 'Starts as yes', icon: Check },
+          no: { label: 'No', text: 'Starts as no', icon: X },
+        }}
       />
     );
-  if (a.type === 'select')
+  if (a.type === 'select') {
+    const chosen = typeof v === 'string' ? v : '';
     return (
       <Listbox
         label="Default"
-        value={typeof v === 'string' ? v : 'none'}
+        value={chosen || 'none'}
         onChange={(x) => onChange(x === 'none' ? undefined : x)}
         options={[{ value: 'none', label: 'None' }, ...(a.options ?? []).map((o) => ({ value: o, label: o }))]}
+        trigger={bigTrigger(ListChecks, chosen || 'None', chosen ? 'New ones start with this' : 'Nothing is picked to begin with')}
       />
     );
+  }
   if (a.type === 'number' || a.type === 'integer')
-    return <input aria-label="Default" type="number" step={a.type === 'integer' ? 1 : 'any'} value={typeof v === 'number' ? v : ''} onChange={(e) => onChange(e.target.value === '' ? undefined : Number(e.target.value))} className={fieldInput} />;
+    return <Input icon={ATTR_TYPE[a.type].icon} aria-label="Default" placeholder={a.type === 'integer' ? 'e.g. 24' : 'e.g. 12.5'} type="number" step={a.type === 'integer' ? 1 : 'any'} value={typeof v === 'number' ? v : ''} onChange={(e) => onChange(e.target.value === '' ? undefined : Number(e.target.value))} />;
   if (a.type === 'date') return <DatePicker aria-label="Default" value={typeof v === 'string' ? v : ''} onChange={(d) => onChange(d || undefined)} />;
-  const hint = { email: 'name@example.com', url: 'https://example.com', phone: '+1 767 555 0100', text: '' }[a.type as 'email' | 'url' | 'phone' | 'text'] ?? '';
+  const hint = { email: 'name@example.com', url: 'https://example.com', phone: '+1 767 555 0100', text: 'No default' }[a.type as 'email' | 'url' | 'phone' | 'text'] ?? '';
   return (
     <Input
       icon={ATTR_TYPE[a.type].icon}
@@ -578,12 +600,60 @@ function DefaultInput({ a, onChange }: { a: AttributeDef; onChange(v: AttributeD
 }
 
 /** Add or edit one attribute of an entity type, in a small modal of its own. */
-function AttributeDialog({ value, isNew, takenKeys, onSave, onClose }: { value: AttributeDef; isNew: boolean; takenKeys: string[]; onSave(a: AttributeDef): void; onClose(): void }) {
+/** The limits a value must stay within: a number's size, a text's length, a date's span. */
+function RulesRow({ a, patch }: { a: AttributeDef; patch(p: Partial<AttributeDef>): void }) {
+  const wrong = (a.min !== undefined && a.max !== undefined && a.min > a.max) || (!!a.minDate && !!a.maxDate && a.minDate > a.maxDate);
+  if (a.type === 'date')
+    return (
+      <SettingRow title="Allowed dates" help={wrong ? 'The latest date is before the earliest' : 'Leave empty for any date'}>
+        <div className="grid gap-2 @lg:grid-cols-2">
+          <DatePicker aria-label="Earliest date" placeholder="Earliest" value={a.minDate ?? ''} onChange={(d) => patch({ minDate: d || undefined })} />
+          <DatePicker aria-label="Latest date" placeholder="Latest" value={a.maxDate ?? ''} onChange={(d) => patch({ maxDate: d || undefined })} />
+        </div>
+      </SettingRow>
+    );
+  if (a.type !== 'number' && a.type !== 'integer' && a.type !== 'text') return null;
+  const text = a.type === 'text';
+  const box = (key: 'min' | 'max', name: string) => (
+    <Input
+      icon={key === 'min' ? ArrowDown : ArrowUp}
+      aria-label={name}
+      placeholder={name}
+      type="number"
+      min={text ? 0 : undefined}
+      step={text || a.type === 'integer' ? 1 : 'any'}
+      value={a[key] ?? ''}
+      onChange={(e) => patch({ [key]: e.target.value === '' ? undefined : text ? Math.max(0, Math.floor(Number(e.target.value))) : Number(e.target.value) })}
+      aria-invalid={wrong || undefined}
+    />
+  );
+  return (
+    <SettingRow title={text ? 'Length' : 'Allowed values'} help={wrong ? 'The second must not be below the first' : text ? 'Fewest and most characters. Leave empty for any' : 'Smallest and largest. Leave empty for any'}>
+      <div className="grid gap-2 @lg:grid-cols-2">
+        {box('min', text ? 'Fewest characters' : 'Smallest')}
+        {box('max', text ? 'Most characters' : 'Largest')}
+      </div>
+    </SettingRow>
+  );
+}
+
+/** Who may see a confidential value: project admins always, and anyone holding a chosen permission. */
+function AccessRows({ a, patch }: { a: AttributeDef; patch(p: Partial<AttributeDef>): void }) {
+  const groups = usePermissionGroups();
+  return (
+    <SettingRow title="Permissions" help="Project admins always see it. People with a chosen permission, or one above it, see it too. Everyone else sees ••••">
+      <PermissionPicker groups={groups.data ?? []} value={a.access ?? []} placeholder="Project admins only" onChange={(access) => patch({ access: access.length ? access : undefined })} />
+    </SettingRow>
+  );
+}
+
+function AttributeDialog({ value, isNew, takenKeys, organisation, onSave, onClose }: { value: AttributeDef; isNew: boolean; takenKeys: string[]; organisation: boolean; onSave(a: AttributeDef): void; onClose(): void }) {
   const [a, setA] = useState(value);
   const [keyEdited, setKeyEdited] = useState(!isNew);
   const clash = !!a.key && takenKeys.includes(a.key);
   const problem = attributeProblem(a, a.default);
-  const valid = !!a.label.trim() && !!a.key && !clash && !problem && (a.type !== 'select' || !!a.options?.length);
+  const rulesWrong = (a.min !== undefined && a.max !== undefined && a.min > a.max) || (!!a.minDate && !!a.maxDate && a.minDate > a.maxDate);
+  const valid = !!a.label.trim() && !!a.key && !clash && !problem && !rulesWrong && (a.type !== 'select' || !!a.options?.length);
   const patch = (p: Partial<AttributeDef>) => setA({ ...a, ...p });
   return (
     <Dialog
@@ -591,6 +661,7 @@ function AttributeDialog({ value, isNew, takenKeys, onSave, onClose }: { value: 
       onClose={onClose}
       title={isNew ? 'Add attribute' : `Edit ${value.label || 'attribute'}`}
       description="A fact you record about each one."
+      wide="xl"
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
@@ -602,59 +673,65 @@ function AttributeDialog({ value, isNew, takenKeys, onSave, onClose }: { value: 
         </>
       }
     >
-      <div className="space-y-4">
-        <div className="space-y-4">
-          <Field label="Label" required intro="What people see, e.g. Number of beds">
-            <Input icon={Type} autoFocus value={a.label} onChange={(e) => patch({ label: e.target.value, ...(keyEdited ? {} : { key: snake(e.target.value) }) })} />
-          </Field>
-          <Field label="Key" intro={clash ? 'Another attribute already uses this key' : 'Used in imports and logic'}>
-            <Input
-              icon={Hash}
-              value={a.key}
-              onChange={(e) => {
-                setKeyEdited(true);
-                patch({ key: snake(e.target.value) });
-              }}
-              className="font-mono"
-              aria-invalid={clash || undefined}
-            />
-          </Field>
-        </div>
-        <Field label="Type" intro="What kind of value it holds">
+      <div className="@container space-y-5">
+        <SettingRow title="Label" required help="What people see">
+          <Input icon={Type} aria-label="Label" placeholder="e.g. Number of beds" autoFocus value={a.label} onChange={(e) => patch({ label: e.target.value, ...(keyEdited ? {} : { key: snake(e.target.value) }) })} />
+        </SettingRow>
+        <SettingRow title="Key" help={clash ? 'Another attribute already uses this key' : 'Used in imports and logic'}>
+          <Input
+            icon={Hash}
+            aria-label="Key"
+            placeholder="number_of_beds"
+            value={a.key}
+            onChange={(e) => {
+              setKeyEdited(true);
+              patch({ key: snake(e.target.value) });
+            }}
+            className="font-mono"
+            aria-invalid={clash || undefined}
+          />
+        </SettingRow>
+        <SettingRow title="Type" help="What kind of value it holds">
           <Listbox
             searchable
             label="Type"
             value={a.type}
             options={ATTR_TYPE_OPTIONS}
-            onChange={(t) => patch({ type: t, default: undefined })}
+            onChange={(t) => patch({ type: t, default: undefined, min: undefined, max: undefined, minDate: undefined, maxDate: undefined })}
+            trigger={bigTrigger(ATTR_TYPE[a.type].icon, ATTR_TYPE[a.type].label, ATTR_TYPE[a.type].text)}
           />
-        </Field>
+        </SettingRow>
         {a.type === 'select' && (
           <OptionsEditor options={a.options ?? []} onChange={(options) => patch({ options, ...(typeof a.default === 'string' && !options.includes(a.default) ? { default: undefined } : {}) })} />
         )}
-        <Field label="Default value" intro="Pre-filled on new ones. Leave empty for none" error={problem ?? undefined}>
+        <SettingRow title="Default value" help="Filled in on new ones. Leave empty for none">
           <DefaultInput a={a} onChange={(v) => patch({ default: v })} />
-        </Field>
-        <div className="space-y-2 border-t border-zinc-200 pt-4">
-          <label className="flex cursor-pointer items-start gap-2.5 text-sm">
-            <input type="checkbox" checked={!!a.sensitive} onChange={(e) => patch({ sensitive: e.target.checked })} className="mt-0.5 size-4 accent-[var(--brand-600)]" />
-            <span>
-              <span className="flex items-center gap-1.5 font-medium">
-                <EyeOff className="size-3.5 text-zinc-500" /> Confidential
-              </span>
-              <span className="block text-xs text-zinc-500">Shown as •••• wherever it is displayed</span>
-            </span>
-          </label>
-          <label className="flex cursor-pointer items-start gap-2.5 text-sm">
-            <input type="checkbox" checked={!!a.required} onChange={(e) => patch({ required: e.target.checked })} className="mt-0.5 size-4 accent-[var(--brand-600)]" />
-            <span>
-              <span className="flex items-center gap-1.5 font-medium">
-                <Asterisk className="size-3.5 text-zinc-500" /> Required
-              </span>
-              <span className="block text-xs text-zinc-500">A value must be entered</span>
-            </span>
-          </label>
-        </div>
+          {problem && <p className="mt-1 text-xs text-red-700">{problem}</p>}
+        </SettingRow>
+        <RulesRow a={a} patch={patch} />
+        <SettingRow title="Required" help="Whether it can be left empty">
+          <ChoiceSelect
+            label="Required"
+            value={a.required ? 'yes' : 'no'}
+            onChange={(v) => patch({ required: v === 'yes' })}
+            options={{
+              no: { label: 'Optional', text: 'It can be left empty', icon: Check },
+              yes: { label: 'Required', text: 'A value must be entered', icon: Asterisk },
+            }}
+          />
+        </SettingRow>
+        <SettingRow title="Confidential" help="Whether only some people may see the value">
+          <ChoiceSelect
+            label="Confidential"
+            value={a.sensitive ? 'yes' : 'no'}
+            onChange={(v) => patch(v === 'yes' ? { sensitive: true } : { sensitive: false, access: undefined })}
+            options={{
+              no: { label: 'Visible', text: 'Anyone who can see the record sees it', icon: Eye },
+              yes: { label: 'Confidential', text: organisation ? 'Only organisation admins see it. Left out of dashboards and maps' : 'Restricted. Left out of dashboards, maps and datasets', icon: EyeOff },
+            }}
+          />
+        </SettingRow>
+        {a.sensitive && !organisation && <AccessRows a={a} patch={patch} />}
       </div>
     </Dialog>
   );
@@ -674,7 +751,7 @@ export function Members() {
   const save = (data: ProjectMemberDto[]) => qc.setQueryData(['project-members', tenantId, project.key], data);
   return (
     <>
-      <SectionHead title="Members" description="Organisation admins manage every project. Members of the Admin permission manage this one. Scope a member to one entity to limit them to its part of the hierarchy." actions={manager ? <Button size="sm" icon={UserPlus} onClick={() => setEditing('new')}>Add member</Button> : undefined} />
+      <SectionHead title="Members" description="Organisation admins manage every project. Members of the Admin permission manage this one. Scope a member to one entity to limit them to its part of the hierarchy." actions={manager ? <Button icon={UserPlus} onClick={() => setEditing('new')}>Add member</Button> : undefined} />
       <Panel flush>
       <ErrorNotice error={members.error} />
       <Table head={['Person', 'Scope', 'Permissions', '']}>

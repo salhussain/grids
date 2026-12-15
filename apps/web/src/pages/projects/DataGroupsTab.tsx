@@ -40,9 +40,9 @@ export function DataGroupsTab() {
     const readings = mine.reduce((n, e) => n + e.observationCount, 0);
     const forms = [...new Set(mine.flatMap((e) => e.forms))];
     const message = mine.length
-      ? `Delete the group “${g.name}”? This also deletes its ${mine.length} data element${mine.length === 1 ? '' : 's'}${readings ? ` and ${readings.toLocaleString()} recorded reading${readings === 1 ? '' : 's'}` : ''}.${forms.length ? ` Questions in ${forms.join(', ')} that record into them will no longer be linked to an indicator.` : ''} This cannot be undone.`
+      ? `Delete the group “${g.name}”? This also deletes its ${mine.length} indicator${mine.length === 1 ? '' : 's'}${readings ? ` and ${readings.toLocaleString()} recorded reading${readings === 1 ? '' : 's'}` : ''}.${forms.length ? ` Questions in ${forms.join(', ')} that record into them will no longer be linked to an indicator.` : ''} This cannot be undone.`
       : `Delete the group “${g.name}”?`;
-    if (await confirmDialog(message, { confirmLabel: mine.length ? 'Delete group and data elements' : 'Delete group', danger: true })) remove.mutate(g.key);
+    if (await confirmDialog(message, { confirmLabel: mine.length ? 'Delete group and indicators' : 'Delete group', danger: true })) remove.mutate(g.key);
   };
   const taken = groups.map((g) => g.key);
   const [editing, setEditing] = useState<{ key: string; name: string } | null>(null);
@@ -55,12 +55,12 @@ export function DataGroupsTab() {
   return (
     <div className="space-y-5">
       <SectionHead
-        title="Data groups"
-        description="Organise data elements into groups."
+        title="Indicator groups"
+        description="Organise indicators into groups."
         actions={
           manager ? (
-            <Button size="sm" icon={Plus} onClick={() => setAdding(true)}>
-              Add data group
+            <Button icon={Plus} onClick={() => setAdding(true)}>
+              Add indicator group
             </Button>
           ) : undefined
         }
@@ -117,7 +117,7 @@ export function DataGroupsTab() {
                         <button
                           type="button"
                           aria-label={`Delete ${g.name}`}
-                          title={g.elementCount ? `Delete, with its ${g.elementCount} data element${g.elementCount === 1 ? '' : 's'}` : 'Delete'}
+                          title={g.elementCount ? `Delete, with its ${g.elementCount} indicator${g.elementCount === 1 ? '' : 's'}` : 'Delete'}
                           onClick={() => void askRemove(g)}
                           className="p-1.5 text-zinc-500 hover:bg-zinc-100 hover:text-red-700"
                         >
@@ -135,7 +135,7 @@ export function DataGroupsTab() {
           <Dialog
             open
             onClose={() => setAdding(false)}
-            title="Add data group"
+            title="Add indicator group"
             description="What its indicators have in common."
             footer={
               <>

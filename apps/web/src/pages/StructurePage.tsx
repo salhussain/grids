@@ -58,7 +58,7 @@ export function StructurePage() {
         actions={
           manage && (
             <Button icon={Plus} onClick={() => setEditing({ mode: 'create', parent: null })}>
-              Add top-level unit
+              Add root unit
             </Button>
           )
         }
@@ -83,7 +83,7 @@ export function StructurePage() {
               )
             }
           >
-            Start with your top level, e.g. regions or divisions.
+            Start with your root units, e.g. regions or divisions.
           </Empty>
         ) : (
           <ul role="tree" aria-label="Organisation structure" className="divide-y divide-zinc-100">
@@ -219,7 +219,7 @@ function UnitDialog({
           ? `Edit ${editing.unit.name}`
           : editing?.parent
             ? `Add under ${editing.parent.name}`
-            : 'Add top-level unit'
+            : 'Add root unit'
       }
       footer={
         <>
@@ -247,7 +247,7 @@ function UnitDialog({
         </Field>
         <Field label="Parent" className="sm:col-span-2">
           <Select value={v.parentId} onChange={(e) => setV({ ...v, parentId: e.target.value })}>
-            <option value="">None (top level)</option>
+            <option value="">Root</option>
             {units
               .filter((u) => !blocked.has(u.id))
               .map((u) => (

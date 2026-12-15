@@ -68,7 +68,7 @@ export function FormsTab() {
         description="Forms collect data in the field. Published versions are fixed, and answers can update places and indicators."
         actions={
           can('manager') ? (
-            <Button size="sm" icon={Plus} onClick={() => setCreating(true)}>
+            <Button icon={Plus} onClick={() => setCreating(true)}>
               New form
             </Button>
           ) : undefined
@@ -404,7 +404,6 @@ export function SubmissionsTable({ form, onOpen }: { form: FormDto; onOpen(id: s
               {wf && (
                 <Td>
                   <SubmissionStatusPill s={s} />
-                  {s.stageName && s.status === 'in_review' && <div className="mt-0.5 text-[11px] text-zinc-500">{s.stageName}</div>}
                 </Td>
               )}
             </tr>
@@ -422,7 +421,7 @@ export function SubmissionsTable({ form, onOpen }: { form: FormDto; onOpen(id: s
 export function FormFillPage() {
   const { tenantId, project, base } = useProject();
   const { formKey } = useParams({ strict: false }) as { formKey: string };
-  const search = useSearch({ strict: false }) as { entity?: string };
+  const search = useSearch({ strict: false }) as { entity?: string; task?: string };
   return (
     <FillForm
       tenantId={tenantId}
@@ -430,7 +429,8 @@ export function FormFillPage() {
       projectName={project.name}
       formKey={formKey}
       entityId={search.entity}
-      back={{ to: `${base}/forms`, label: 'Forms' }}
+      taskId={search.task}
+      back={search.task ? { to: `${base}/work`, label: 'Back to the task', search: { item: search.task } } : { to: `${base}/forms`, label: 'Forms' }}
       inboxHref={`/o/${tenantId}/forms/${project.key}/${formKey}`}
     />
   );

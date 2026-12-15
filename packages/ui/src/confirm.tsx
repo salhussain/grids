@@ -56,6 +56,8 @@ export function confirmDialog(message: string, opts: { confirmLabel?: string; da
     // The question belongs to wherever it was asked from: inside a project it wears the project's colour.
     const scope = (document.activeElement as HTMLElement | null)?.closest?.('.brand-scope') ?? [...document.querySelectorAll('.brand-scope')].pop();
     if (scope) {
+      // The darker and lighter steps (the button's hover) are derived again from the colour copied here.
+      host.classList.add('brand-scope');
       const look = getComputedStyle(scope);
       for (const k of ['--brand-600', '--brand-contrast']) {
         const v = look.getPropertyValue(k).trim();

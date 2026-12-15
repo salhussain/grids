@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { approvalsOf, defaultAnswers, forFiller, questionsOf, validate } from '@grids/forms';
 import {
@@ -33,6 +33,7 @@ export function FillForm({
   back,
   resubmitId,
   entityId,
+  taskId,
   inboxHref,
   projectName,
 }: {
@@ -42,10 +43,13 @@ export function FillForm({
   back?: { to: string; label: string; search?: Record<string, string> };
   resubmitId?: string;
   entityId?: string;
+  /** The task this answers: sending it finishes the task. */
+  taskId?: string;
   inboxHref: string;
   projectName?: string;
 }) {
   const outbox = useOutbox();
+  const qc = useQueryClient();
   const { locale, t } = useI18n();
   const ws = useWorkspace();
   // A form can offer languages of its own; the person's choice here only changes this form.
@@ -67,8 +71,10 @@ export function FillForm({
   useEffect(() => {
     if (resubmitId || !form?.published || seeded.current) return;
     seeded.current = true;
-    setAnswers(defaultAnswers(form.published));
-  }, [form?.published, resubmitId]);
+    // The place it was opened for is already the answer to the question that asks for it.
+    const main = questionsOf(form.published).find((q) => q.primary)?.key;
+    setAnswers({ ...defaultAnswers(form.published), ...(main && entityId && { [main]: entityId }) });
+  }, [form?.published, resubmitId, entityId]);
   // A form about the project itself needs no choice: the server uses the project's own entity.
   const aboutProject = form?.subjectType?.key === PROJECT_SUBJECT;
   const subjects = useQuery({
@@ -89,7 +95,7 @@ export function FillForm({
       }
       try {
         if (resubmitId) return await api.resubmit(tenantId, project, resubmitId, { answers });
-        const input = { id: uuidv7(), version: form!.currentVersion!, entityId: subjectId || null, answers, collectedAt: new Date().toISOString() };
+        const input = { id: uuidv7(), version: form!.currentVersion!, entityId: subjectId || null, answers, collectedAt: new Date().toISOString(), taskId: taskId ?? null };
         try {
           return await api.submit(tenantId, project, form!.key, input);
         } catch (e) {
@@ -105,6 +111,7 @@ export function FillForm({
     onSuccess: (r) => {
       setDone(r);
       invalidate();
+      if (taskId) for (const k of ['work', 'work-item', 'work-types', 'my-work']) void qc.invalidateQueries({ queryKey: [k, tenantId] });
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
   });
@@ -189,7 +196,7 @@ export function FillForm({
             {s && s.stages.length > 0 && <StageTrack stages={s.stages} current={s.stage} status={s.status} outcome={s.outcome} className="mt-6 justify-center" />}
           </div>
           <div className="flex flex-wrap justify-center gap-2 border-t border-zinc-100 bg-zinc-50/60 px-6 py-4">
-            {!resubmitId && (
+            {!resubmitId && !taskId && (
               <Button
                 variant="secondary"
                 icon={RotateCcw}
@@ -203,10 +210,10 @@ export function FillForm({
               </Button>
             )}
             <Link
-              to={inboxHref}
+              {...(taskId && back ? { to: back.to, search: back.search } : { to: inboxHref })}
               className="inline-flex h-9 items-center gap-2 rounded-lg bg-accent-600 px-3.5 text-sm font-medium text-white hover:bg-accent-700"
             >
-              <ListChecks className="size-4" /> {t('web.form.mySubmissions')}
+              <ListChecks className="size-4" /> {taskId && back ? back.label : t('web.form.mySubmissions')}
             </Link>
           </div>
         </div>

@@ -159,7 +159,7 @@ const to: Catalog = {
       settings: 'Ngaahi fokotuʻutuʻu',
       help: 'Tokoni',
       home: 'ʻApi',
-      myWork: 'My work',
+      myWork: 'My tasks',
       people: 'Kakai',
       structure: 'Fokotuʻutuʻu',
       entityTypes: 'Entity types',

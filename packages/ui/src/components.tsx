@@ -248,7 +248,7 @@ export function Checkbox({
       <input
         type="checkbox"
         {...props}
-        className="mt-0.5 size-4 shrink-0 appearance-none border border-zinc-400 bg-snow checked:border-accent-600 checked:bg-accent-600 checked:bg-[url('data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22><path d=%22M3.5 8.5l3 3 6-7%22 stroke=%22white%22 stroke-width=%222%22 fill=%22none%22/></svg>')] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-600"
+        className="mt-0.5 size-4 shrink-0 appearance-none border border-zinc-400 bg-snow checked:border-accent-600 checked:bg-accent-600 checked:bg-[url('data:image/svg+xml;utf8,<svg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2016%2016%22><path%20d=%22M3.5%208.5l3%203%206-7%22%20stroke=%22white%22%20stroke-width=%222%22%20fill=%22none%22/></svg>')] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-600"
       />
       <span>
         <span className="text-ink">{label}</span>
@@ -410,7 +410,7 @@ export function SectionHead({
     <div className="mb-5 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
       <div className="min-w-0 flex-1 basis-72">
         <h2 className="text-xl font-semibold tracking-tight text-ink">{title}</h2>
-        {description && <p className="mt-1 max-w-2xl text-sm text-zinc-600">{description}</p>}
+        {description && <p className="mt-1 max-w-4xl text-sm text-zinc-600">{description}</p>}
       </div>
       {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
     </div>
@@ -681,9 +681,9 @@ function Notice({ error }: { error: unknown }) {
     <div
       ref={ref}
       role="alert"
-      className="mb-4 flex scroll-mt-20 gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900"
+      className="mb-4 flex scroll-mt-20 items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900"
     >
-      <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+      <AlertTriangle className="size-5 shrink-0" />
       <div>
         <p className="font-medium">{p?.title ?? 'Something went wrong'}</p>
         {detail && <p className="mt-0.5">{detail}</p>}
@@ -803,6 +803,8 @@ export function Dialog({
   children,
   footer,
   wide,
+  compact,
+  expanded,
   tone,
   headerActions,
   closeLabel = 'Close',
@@ -813,7 +815,12 @@ export function Dialog({
   description?: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
-  wide?: boolean | 'full';
+  /** `xl` is as wide as an expanded dialog, but only as tall as what is in it. */
+  wide?: boolean | 'xl' | 'full';
+  /** Tighter header, body and footer, for quick-entry forms. */
+  compact?: boolean;
+  /** Grows to most of the window; the body stretches to fill it. */
+  expanded?: boolean;
   /** `danger`: the top edge takes the delete button's red instead of the accent. */
   tone?: 'danger';
   /** Buttons or tags in the header, before the close button. */
@@ -839,14 +846,29 @@ export function Dialog({
       onClick={(e) => e.target === ref.current && onClose()}
       className={cx(
         'm-auto max-h-[90vh] w-[calc(100%-2rem)] overflow-hidden rounded-2xl border-0 border-t-4 border-solid bg-snow p-0 text-ink shadow-[var(--shadow-raised)]',
-        wide === 'full' ? 'max-w-6xl' : wide ? 'max-w-3xl' : 'max-w-lg',
+        expanded
+          ? 'h-[85vh] max-w-5xl'
+          : wide === 'full'
+            ? 'max-w-6xl'
+            : wide === 'xl'
+              ? 'max-w-5xl'
+              : wide
+                ? 'max-w-3xl'
+                : compact
+                  ? 'max-w-xl'
+                  : 'max-w-lg',
         tone === 'danger' ? 'border-t-[#7a1f24]' : 'border-t-accent-600',
       )}
     >
       {open && (
-        <div className="flex max-h-[90vh] flex-col">
-          <header className="flex items-start justify-between gap-4 border-b border-zinc-200 px-6 py-4">
-            <div>
+        <div className={cx('flex max-h-[90vh] flex-col', expanded && 'h-full')}>
+          <header
+            className={cx(
+              'flex justify-between gap-4',
+              compact ? 'items-center px-4 pt-3' : 'items-start border-b border-zinc-200 px-6 py-4',
+            )}
+          >
+            <div className="min-w-0">
               <h2 className="text-[17px] font-semibold tracking-tight">{title}</h2>
               {description && <p className="mt-0.5 text-sm text-zinc-500">{description}</p>}
             </div>
@@ -861,9 +883,22 @@ export function Dialog({
               </button>
             </div>
           </header>
-          <div className="overflow-y-auto px-6 py-5">{children}</div>
+          <div
+            className={cx(
+              'overflow-y-auto',
+              expanded && 'flex flex-1 flex-col',
+              compact ? 'px-4 py-3' : 'px-6 py-5',
+            )}
+          >
+            {children}
+          </div>
           {footer && (
-            <footer className="flex flex-wrap justify-end gap-2 border-t border-zinc-200 bg-zinc-50/70 px-6 py-3.5">
+            <footer
+              className={cx(
+                'flex flex-wrap justify-end gap-2 border-t border-zinc-200 bg-zinc-50/70',
+                compact ? 'items-center px-4 py-2.5' : 'px-6 py-3.5',
+              )}
+            >
               {withFooterIcons(footer)}
             </footer>
           )}
@@ -909,15 +944,15 @@ function withFooterIcons(footer: ReactNode): ReactNode {
 
 // ---------------------------------------------------------------- toasts
 
-const ToastCtx = createContext<(msg: string) => void>(() => {});
+const ToastCtx = createContext<(msg: string, tone?: 'good' | 'warn') => void>(() => {});
 export const useToast = () => useContext(ToastCtx);
 
 export function ToastProvider({ children }: { children: ReactNode }) {
-  const [items, setItems] = useState<{ id: number; msg: string }[]>([]);
-  const push = useCallback((msg: string) => {
+  const [items, setItems] = useState<{ id: number; msg: string; tone: 'good' | 'warn' }[]>([]);
+  const push = useCallback((msg: string, tone: 'good' | 'warn' = 'good') => {
     const id = Date.now() + Math.random();
     // The same message shown at once (twelve widgets failing the same way) appears once.
-    setItems((xs) => (xs.some((x) => x.msg === msg) ? xs : [...xs, { id, msg }]));
+    setItems((xs) => (xs.some((x) => x.msg === msg) ? xs : [...xs, { id, msg, tone }]));
     setTimeout(() => setItems((xs) => xs.filter((x) => x.id !== id)), 3500);
   }, []);
   // A popover sits in the top layer, so toasts show above open dialogs too.
@@ -946,7 +981,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             key={t.id}
             className="chrome flex items-center gap-2.5 rounded-xl bg-chrome px-4 py-3 text-sm text-white shadow-[var(--shadow-raised)] ring-1 ring-white/10"
           >
-            <Check className="size-4 text-emerald-400" />
+            {t.tone === 'warn' ? (
+              <AlertTriangle className="size-4 shrink-0 text-amber-400" />
+            ) : (
+              <Check className="size-4 shrink-0 text-emerald-400" />
+            )}
             {t.msg}
           </div>
         ))}
@@ -964,7 +1003,12 @@ export function VerticalTabs<T extends string>({
   wide,
   children,
 }: {
-  tabs: { id: T; label: string; icon?: React.ComponentType<{ className?: string }>; count?: number }[];
+  tabs: {
+    id: T;
+    label: string;
+    icon?: React.ComponentType<{ className?: string }>;
+    count?: number;
+  }[];
   value: T;
   onChange: (id: T) => void;
   label?: string;
@@ -978,7 +1022,7 @@ export function VerticalTabs<T extends string>({
         <div
           role="tablist"
           aria-orientation="vertical"
-          className="flex gap-1 overflow-x-auto pb-2 lg:block lg:overflow-visible lg:pb-0"
+          className="grid grid-cols-2 gap-1 sm:grid-cols-3 lg:block"
         >
           {tabs.map((t) => (
             <button
@@ -988,15 +1032,17 @@ export function VerticalTabs<T extends string>({
               aria-selected={value === t.id}
               onClick={() => onChange(t.id)}
               className={cx(
-                'flex w-full shrink-0 items-center gap-2.5 border-s-2 px-2 py-1.5 text-start text-sm whitespace-nowrap transition-colors',
+                'flex w-full min-w-0 items-center gap-2.5 border-s-2 px-2 py-1.5 text-start text-sm transition-colors',
                 value === t.id
                   ? 'border-accent-600 bg-accent-50 font-medium text-ink'
                   : 'border-transparent text-zinc-600 hover:bg-zinc-100 hover:text-ink',
               )}
             >
               {t.icon && <t.icon className="size-4 shrink-0" aria-hidden />}
-              <span className="flex-1">{t.label}</span>
-              {t.count !== undefined && <span className="num text-xs text-zinc-400">{t.count}</span>}
+              <span className="min-w-0 flex-1">{t.label}</span>
+              {t.count !== undefined && (
+                <span className="num text-xs text-zinc-400">{t.count}</span>
+              )}
             </button>
           ))}
         </div>

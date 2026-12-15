@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import type { ExplorerConfig, ProjectDto, ProjectStatus, ProjectVisibility } from '@grids/schema';
-import { Button, Dialog, ErrorNotice, Field, Input, Listbox, Loading, PageHeader, Textarea, EmptyState, cx } from '@grids/ui';
+import { Button, Dialog, ErrorNotice, Input, Listbox, Loading, PageHeader, Textarea, EmptyState, cx } from '@grids/ui';
 import { BarChart3, Boxes, ClipboardList, FolderKanban, Hash, Plus, Type, UserRound, Workflow, X } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { api } from '../../api';
@@ -9,7 +9,7 @@ import { useT } from '../../i18n';
 import { useCan, useWorkspace } from '../../session';
 import { contrastOn } from '../../theme';
 import { iconOf } from './context';
-import { ChoiceCards, ColourPicker, ExplorerLayoutFields, IconPicker, ImageField, STATUS, VISIBILITY } from './fields';
+import { ChoiceSelect, SettingRow, ColourPicker, ExplorerLayoutFields, IconPicker, ImageField, STATUS, VISIBILITY } from './fields';
 import { StatusBadge } from './StatusBadge';
 
 
@@ -42,7 +42,7 @@ export function ProjectsPage() {
         <ErrorNotice error={projects.error} />
       ) : !projects.data.length ? (
         <EmptyState icon={FolderKanban} title="No projects yet" action={mayCreate ? <Button icon={Plus} onClick={() => setOpen(true)}>Create your first project</Button> : undefined}>
-          A project holds one body of work: its entities, data, jobs, dashboards, forms and map. Start from a template or from scratch.
+          A project holds one body of work: its entities, data, automations, dashboards, forms and map. Start from a template or from scratch.
         </EmptyState>
       ) : (
         <ul className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -96,7 +96,7 @@ function ProjectCard({ p }: { p: ProjectDto }) {
                 ['Entities', p.counts.entities, Boxes],
                 ['Dashboards', p.counts.dashboards, BarChart3],
                 ['Forms', p.counts.forms, ClipboardList],
-                ['Jobs', p.counts.jobs, Workflow],
+                ['Automations', p.counts.jobs, Workflow],
               ] as const
             ).map(([label, n, I]) => (
               <li key={label} title={`${n.toLocaleString()} ${label.toLowerCase()}`} aria-label={`${n.toLocaleString()} ${label.toLowerCase()}`} className="flex flex-1 items-center justify-center gap-1.5 border-s border-zinc-200 first:border-s-0">
@@ -179,6 +179,7 @@ function NewProjectDialog({ onClose }: { onClose(): void }) {
       open
       onClose={onClose}
       title="New project"
+      wide="xl"
       description="Start with the basics. Add data and forms later."
       footer={
         <>
@@ -191,46 +192,41 @@ function NewProjectDialog({ onClose }: { onClose(): void }) {
         </>
       }
     >
-      <div className="space-y-5">
+      <div className="@container space-y-5">
         <ErrorNotice error={create.error} />
-
-        <Field label="Project name" required intro="What people will call this project">
-          <Input icon={Type} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} autoFocus placeholder="e.g. Health surveillance" />
-        </Field>
-
-        <Field label="Code" intro="Short identifier used in the project’s web address" hint="Filled in from the name. Lowercase letters, digits and hyphens.">
-          <Input
-            icon={Hash}
-            value={code}
-            placeholder="e.g. health-surveillance"
-            onChange={(e) => {
-              setKeyEdited(true);
-              setF({ ...f, key: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '') });
-            }}
-            className="font-mono"
-          />
-        </Field>
-
-        <Field label="Description" intro="A short summary shown on the project tile and its pages">
-          <Textarea value={f.description} placeholder="What is this project for, and who uses it?" onChange={(e) => setF({ ...f, description: e.target.value })} className="min-h-20" />
-        </Field>
-
-        <ColourPicker intro="Main colour of the project" swatches={false} value={f.color} onChange={(color) => setF({ ...f, color })} />
-        <IconPicker label="Icon" intro="Used when there is no logo" value={f.icon} color={f.color} onChange={(icon) => setF({ ...f, icon })} />
-
-        <ChoiceCards intro="Draft projects are only visible to managers while you set them up" label="Status" value={f.status} onChange={(status) => setF({ ...f, status })} options={STATUS} />
-        <ChoiceCards intro="Who can open the project" label="Visibility" value={f.visibility} onChange={(visibility) => setF({ ...f, visibility })} options={VISIBILITY} />
-
-        <div className="space-y-3 border-t border-zinc-200 pt-4">
-          <div>
-            <div className="text-sm font-medium">Explorer layout</div>
-            <div className="text-xs text-zinc-500">What people see when they open the project. You can change it later in Settings.</div>
-          </div>
-          <ExplorerLayoutFields value={f.explorer} onChange={(explorer) => setF({ ...f, explorer })} dashboardCount={0} />
-        </div>
-
-        <Field label="Manager" required intro="Who runs the project day to day. Choose one or more people. You can choose yourself.">
-          <div className="space-y-2">
+          <SettingRow title="Project name" required help="What people will call this project">
+            <Input icon={Type} aria-label="Project name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} autoFocus placeholder="e.g. Health surveillance" />
+          </SettingRow>
+          <SettingRow title="Code" help="Web address. Filled in from the name: lowercase letters, digits and hyphens.">
+            <Input
+              icon={Hash}
+              aria-label="Code"
+              value={code}
+              placeholder="e.g. health-surveillance"
+              onChange={(e) => {
+                setKeyEdited(true);
+                setF({ ...f, key: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '') });
+              }}
+              className="font-mono"
+            />
+          </SettingRow>
+          <SettingRow title="Description" help="A short summary shown on the project tile and its pages">
+            <Textarea aria-label="Description" value={f.description} placeholder="What is this project for, and who uses it?" onChange={(e) => setF({ ...f, description: e.target.value })} rows={3} />
+          </SettingRow>
+          <SettingRow title="Icon and colour" help="The icon is used when there is no logo">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <IconPicker hideLabel label="Icon" value={f.icon} color={f.color} onChange={(icon) => setF({ ...f, icon })} />
+              <ColourPicker hideLabel swatches={false} value={f.color} onChange={(color) => setF({ ...f, color })} />
+            </div>
+          </SettingRow>
+          <SettingRow title="Images" help="Optional: a logo, and a background for the project header">
+            <div className="grid items-start gap-3 sm:grid-cols-[10rem_minmax(0,1fr)]">
+              <ImageField fill hideLabel label="Project logo" intro="Logo" value={f.logo} onChange={(logo) => setF({ ...f, logo })} />
+              <ImageField hideLabel label="Background image" intro="Background" aspect="wide" maxSize={1600} value={f.coverImage} onChange={(coverImage) => setF({ ...f, coverImage })} />
+            </div>
+          </SettingRow>
+          <SettingRow title="Manager" required help="Who runs it day to day. Choose one or more people; you can choose yourself.">
+            <div className="space-y-2">
             <div className="flex flex-wrap gap-2">
               {f.managerIds.map((id) => {
                   const m = people.find((x) => x.userId === id);
@@ -258,18 +254,15 @@ function NewProjectDialog({ onClose }: { onClose(): void }) {
                 .filter((m) => !f.managerIds.includes(m.userId))
                 .map((m) => ({ value: m.userId, label: m.displayName ?? m.email ?? 'Member', description: m.displayName ? (m.email ?? undefined) : undefined, text: `${m.displayName ?? ''} ${m.email ?? ''}`, icon: UserRound }))}
             />
-          </div>
-        </Field>
-
-        <div className="border-t border-zinc-200 pt-4">
-          <div className="mb-3 text-sm font-medium">
-            Images <span className="font-normal text-zinc-500">(optional)</span>
-          </div>
-          <div className="flex items-start gap-4">
-            <ImageField label="Project logo" intro="Square logo of the project" value={f.logo} onChange={(logo) => setF({ ...f, logo })} />
-            <ImageField label="Background image" intro="Wide image behind the project header" aspect="wide" maxSize={1600} value={f.coverImage} onChange={(coverImage) => setF({ ...f, coverImage })} />
-          </div>
-        </div>
+            </div>
+          </SettingRow>
+          <SettingRow title="Status" help="Whether people can use the project yet">
+            <ChoiceSelect label="Status" value={f.status} options={STATUS} onChange={(status) => setF({ ...f, status })} />
+          </SettingRow>
+          <SettingRow title="Visibility" help="Who can open it">
+            <ChoiceSelect label="Visibility" value={f.visibility} options={VISIBILITY} onChange={(visibility) => setF({ ...f, visibility })} />
+          </SettingRow>
+          <ExplorerLayoutFields value={f.explorer} onChange={(explorer) => setF({ ...f, explorer })} dashboardCount={0} />
       </div>
     </Dialog>
   );

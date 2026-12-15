@@ -57,11 +57,11 @@ describe('links', () => {
     expect((await send(`${tenantId}.${'a'.repeat(32)}`)).statusCode).toBe(404);
   });
 
-  it('need to say which place a form about a place is for', async () => {
+  it('need to say which place they are for when the form itself does not ask', async () => {
     expect((await api(admin).post(`/${key}/forms/weekly_report/links`, { kind: 'shared' })).status).toBe(400);
   });
 
-  it('show the form and take answers once public access is on, without writing anywhere else', async () => {
+  it('show the form and take answers once public access is on', async () => {
     expect((await save(publicAccess())).status).toBe(200);
     const link = await shared();
     const p = await anon('GET', `/public/forms/${link.path}`);
@@ -148,11 +148,37 @@ describe('protection', () => {
     expect((await send(link.path, {}, ip)).statusCode).toBe(200);
     expect((await send(link.path, {}, ip)).statusCode).toBe(429);
   });
+});
 
-  it('cannot be switched on for a form that asks for pictures or files', async () => {
+describe('a form that asks for its place and a picture', () => {
+  const upload = (path: string, body: string, type: string) =>
+    h.app.inject({ method: 'PUT', url: `/public/forms/${path}/attachments?name=p&type=${encodeURIComponent(type)}`, headers: { 'content-type': 'application/octet-stream' }, payload: Buffer.from(body), remoteAddress: '10.0.0.7' });
+
+  it('lets each person choose the place, and takes only places and pictures that fit', async () => {
     const def = JSON.parse(JSON.stringify(form.draft));
+    def.sections[0].questions.unshift({ key: 'main_entity', type: 'entity', label: 'Which facility?', entityType: 'facility', primary: true, required: true });
     def.sections[0].questions.push({ key: 'photo', type: 'image', label: 'A photo' });
-    const r = await api(admin).put(`/${key}/forms/weekly_report`, { key: form.key, name: form.name, subjectType: 'facility', definition: def, groupId: form.groupId, settings: publicAccess() });
-    expect(r.status).toBe(400);
+    const saved = await api(admin).put(`/${key}/forms/weekly_report`, { key: form.key, name: form.name, subjectType: 'facility', definition: def, groupId: form.groupId, settings: publicAccess() });
+    expect(saved.status).toBe(200);
+    // The published version is what people see, and it does not ask for the place yet.
+    expect((await api(admin).post(`/${key}/forms/weekly_report/links`, { kind: 'shared' })).status).toBe(400);
+    expect((await api(admin).post(`/${key}/forms/weekly_report/publish`)).status).toBe(200);
+    expect((await api(admin).post(`/${key}/forms/weekly_report/links`, { kind: 'shared' })).status).toBe(200);
+    const { path } = await shared();
+    const to = (more: object) => send(path, { version: 2, answers: { ...answers, ...more } }, '10.0.0.7');
+
+    expect((await to({})).statusCode).toBe(422); // no place
+    const other = (await api(admin).get(`/${key}/entities?pageSize=100`)).body.items.find((e: { type: { key: string } }) => e.type.key !== 'facility');
+    expect(other).toBeDefined();
+    expect((await to({ main_entity: other.id })).statusCode).toBe(422); // not a facility
+    expect((await to({ main_entity: facility.id, photo: uuidv7() })).statusCode).toBe(422); // never uploaded
+
+    expect((await upload(path, '<script>', 'text/html')).statusCode).toBe(400);
+    const photo = await upload(path, 'picture', 'image/png');
+    expect(photo.statusCode).toBe(201);
+    const ok = await to({ main_entity: facility.id, photo: photo.json().id });
+    expect(ok.statusCode, ok.body).toBe(200);
+    const last = (await api(admin).get(`/${key}/forms/weekly_report/submissions`)).body.items.find((x: { answers: { photo?: string } }) => x.answers.photo);
+    expect(last).toMatchObject({ viaLink: true, entity: { id: facility.id }, answers: { photo: photo.json().id } });
   });
 });

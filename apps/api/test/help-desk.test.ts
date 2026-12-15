@@ -24,6 +24,9 @@ const upload = (url: string, name: string, type: string, bytes: Buffer, ip = '10
 
 beforeAll(async () => {
   h = await startHarness();
+  // The help desk is a plan feature: give the plan it before the organisation takes it.
+  const plan = (await h.admin('GET', '/platform/plans')).body.find((p: { id: string }) => p.id === 'business');
+  await h.admin('PUT', '/platform/plans/business', { ...plan, features: [...new Set([...plan.features, 'help_desk'])] });
   tenantId = await h.activeTenant('Coral Org', 'business');
   admin = await h.join(tenantId, 'admin@coral.org', { role: 'org_admin' });
   reader = await h.join(tenantId, 'reader@coral.org');
@@ -232,6 +235,87 @@ describe('links between tickets', () => {
     expect((await h.call(reader, 'DELETE', `/tenants/${tenantId}/tickets/${a}/links/${id}`)).status).toBe(403);
     const gone = await h.call(admin, 'DELETE', `/tenants/${tenantId}/tickets/${a}/links/${id}`);
     expect(gone.body.links.subs).toEqual([]);
+  });
+});
+
+describe('Linear’s other ticket actions', () => {
+  const mk = async (subject: string) => (await h.call(admin, 'POST', `/tenants/${tenantId}/tickets`, { subject, body: 'Details', audience: 'organisation' })).body.id as string;
+  const base = (id: string) => `/tenants/${tenantId}/tickets/${id}`;
+
+  it('marks a duplicate, which closes it, and shows the link from both sides', async () => {
+    const [orig, dup] = [await mk('The original report'), await mk('Same thing again')];
+    const r = await h.call(admin, 'POST', `${base(dup)}/links`, { kind: 'duplicate_of', ticketId: orig });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body.links.duplicateOf.id).toBe(orig);
+    expect(r.body.stage.kind).toBe('done');
+    expect((await h.call(admin, 'GET', `/tickets/${orig}`)).body.links.duplicates.map((t: { id: string }) => t.id)).toEqual([dup]);
+    // one original each, and never both ways round
+    expect((await h.call(admin, 'POST', `${base(dup)}/links`, { kind: 'duplicate_of', ticketId: await mk('Another one here') })).status).toBe(400);
+    expect((await h.call(admin, 'POST', `${base(orig)}/links`, { kind: 'duplicate_of', ticketId: dup })).status).toBe(400);
+  });
+
+  it('sets a due date and a type, and applies a template', async () => {
+    const id = await mk('Due and typed ticket');
+    const due = await h.call(admin, 'PATCH', base(id), { dueDate: '2027-01-15', category: 'bug' });
+    expect(due.status, JSON.stringify(due.body)).toBe(200);
+    expect(due.body).toMatchObject({ dueDate: '2027-01-15', category: 'bug' });
+    expect((await h.call(admin, 'PATCH', base(id), { dueDate: null })).body.dueDate).toBeNull();
+    const desk = (await h.call(admin, 'GET', `/tenants/${tenantId}/support/desk`)).body;
+    // Written straight in: saving the desk through the API depends on the plan, which is not what this tests.
+    const config = JSON.stringify({ ...desk, templates: [{ id: 'outage', title: 'Outage', priority: 'urgent', labels: ['bug'], dueInDays: 1 }] });
+    await h.dbs.platform.insertInto('support_desk').values({ tenant_id: tenantId, config }).onConflict((oc) => oc.column('tenant_id').doUpdateSet({ config })).execute();
+    const applied = await h.call(admin, 'POST', `${base(id)}/template`, { template: 'outage' });
+    expect(applied.status, JSON.stringify(applied.body)).toBe(200);
+    expect(applied.body.priority).toBe('urgent');
+    expect(applied.body.labels).toContain('bug');
+    expect(applied.body.dueDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect((await h.call(admin, 'POST', `${base(id)}/template`, { template: 'nope' })).status).toBe(404);
+  });
+
+  it('adds and removes outside links, web addresses only', async () => {
+    const id = await mk('Ticket with links');
+    expect((await h.call(admin, 'POST', `${base(id)}/urls`, { url: 'javascript:alert(1)' })).status).toBe(400);
+    const added = await h.call(admin, 'POST', `${base(id)}/urls`, { url: 'https://github.com/org/repo/pull/7', title: 'Fix PR' });
+    expect(added.status, JSON.stringify(added.body)).toBe(200);
+    expect(added.body.urls).toMatchObject([{ url: 'https://github.com/org/repo/pull/7', title: 'Fix PR' }]);
+    expect((await h.call(reader, 'POST', `${base(id)}/urls`, { url: 'https://example.org' })).status).toBe(403);
+    expect((await h.call(admin, 'DELETE', `${base(id)}/urls/${added.body.urls[0].id}`)).body.urls).toEqual([]);
+  });
+
+  it('emails people who follow a ticket about changes others make', async () => {
+    const made = await h.call(reader, 'POST', `/tenants/${tenantId}/tickets`, { subject: 'Followed ticket here', body: 'Details', audience: 'organisation' });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    const id = made.body.id as string;
+    expect((await h.call(admin, 'PUT', `/tickets/${id}/subscription`, { subscribed: true })).body.subscribed).toBe(true);
+    const follows = () => h.mailer.to('admin@coral.org').filter((m) => m.text.includes('You follow this ticket')).length;
+    const before = follows();
+    // their own change is not news to them
+    await h.call(admin, 'PATCH', base(id), { priority: 'high' });
+    expect(follows()).toBe(before);
+    await h.call(reader, 'POST', `/tickets/${id}/messages`, { body: 'Any news?' });
+    expect(follows()).toBe(before + 1);
+    expect((await h.call(admin, 'PUT', `/tickets/${id}/subscription`, { subscribed: false })).body.subscribed).toBe(false);
+  });
+
+  it('sends a reminder when it is due, once', async () => {
+    const id = await mk('Remind me about this');
+    expect((await h.call(admin, 'PUT', `/tickets/${id}/reminder`, { remindAt: new Date(Date.now() - 60_000).toISOString() })).status).toBe(400);
+    const set = await h.call(admin, 'PUT', `/tickets/${id}/reminder`, { remindAt: new Date(Date.now() + 3_600_000).toISOString() });
+    expect(set.status, JSON.stringify(set.body)).toBe(200);
+    expect(set.body.remindAt).not.toBeNull();
+    await h.dbs.platform.updateTable('support_reminder').set({ remind_at: new Date(Date.now() - 1000) }).where('ticket_id', '=', id).execute();
+    const before = h.mailer.to('admin@coral.org').filter((m) => m.subject.startsWith('Reminder:')).length;
+    expect(await h.services.support.sendDueReminders()).toBeGreaterThanOrEqual(1);
+    expect(await h.services.support.sendDueReminders()).toBe(0);
+    expect(h.mailer.to('admin@coral.org').filter((m) => m.subject.startsWith('Reminder:')).length).toBe(before + 1);
+    expect((await h.call(admin, 'GET', `/tickets/${id}`)).body.remindAt).toBeNull();
+  });
+
+  it('deletes a ticket, for the team only', async () => {
+    const id = await mk('Ticket to delete');
+    expect((await h.call(reader, 'DELETE', base(id))).status).toBe(403);
+    expect((await h.call(admin, 'DELETE', base(id))).status).toBe(204);
+    expect((await h.call(admin, 'GET', `/tickets/${id}`)).status).toBe(404);
   });
 });
 
@@ -496,3 +580,161 @@ describe('secure websites are not rate limited', () => {
   });
 });
 
+
+describe('teams', () => {
+  const desk = async () => (await h.call(admin, 'GET', `/tenants/${tenantId}/support/desk`)).body;
+  const list = async (query: string) => ((await h.call(admin, 'GET', `/tenants/${tenantId}/tickets?pageSize=100&${query}`)).body.items as { id: string; team: string | null }[]);
+
+  it('holds members only, takes tickets, filters them, and lets go of them when it is removed', async () => {
+    const team = { key: 'field', label: 'Field support', color: '#0091ff', members: [readerId, '00000000-0000-4000-8000-000000000000'] };
+    const saved = await h.call(admin, 'PUT', `/tenants/${tenantId}/support/desk`, { ...(await desk()), teams: [team] });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    expect(saved.body.teams[0].members).toEqual([readerId]); // someone who is not in the organisation is dropped
+
+    const made = await h.call(admin, 'POST', `/tenants/${tenantId}/tickets`, { subject: 'Pumps are offline', body: 'Since this morning', audience: 'organisation' });
+    const id = made.body.id as string;
+    expect(made.body.team).toBeNull();
+    expect((await h.call(admin, 'PATCH', `/tenants/${tenantId}/tickets/${id}`, { team: 'nobody' })).status).toBe(400);
+    const given = await h.call(admin, 'PATCH', `/tenants/${tenantId}/tickets/${id}`, { team: 'field' });
+    expect(given.body.team).toBe('field');
+    expect(given.body.messages.some((m: { body: string }) => m.body === 'Team set to Field support')).toBe(true);
+    expect(h.mailer.sent.some((m) => m.to === 'reader@coral.org' && m.subject.includes('Pumps are offline'))).toBe(true);
+
+    expect((await list('team=field')).map((t) => t.id)).toEqual([id]);
+    expect((await list('team=none')).map((t) => t.id)).not.toContain(id);
+
+    expect((await h.call(admin, 'PUT', `/tenants/${tenantId}/support/desk`, { ...(await desk()), teams: [] })).status).toBe(200);
+    expect((await h.call(admin, 'GET', `/tickets/${id}`)).body.team).toBeNull();
+  });
+
+  it('can be set by a template', async () => {
+    const team = { key: 'data', label: 'Data', color: '#30a46c', members: [adminId] };
+    const template = { id: 'outage', title: 'Outage', subject: 'Outage: ', body: 'What is down?', team: 'data' };
+    expect((await h.call(admin, 'PUT', `/tenants/${tenantId}/support/desk`, { ...(await desk()), teams: [team], templates: [template] })).status).toBe(200);
+    const made = await h.call(admin, 'POST', `/tenants/${tenantId}/tickets`, { subject: 'Server room is warm', body: 'Very', audience: 'organisation' });
+    const applied = await h.call(admin, 'POST', `/tenants/${tenantId}/tickets/${made.body.id}/template`, { template: 'outage' });
+    expect(applied.status, JSON.stringify(applied.body)).toBe(200);
+    expect(applied.body).toMatchObject({ team: 'data', subject: 'Server room is warm' }); // its text never changes an existing ticket
+  });
+});
+
+describe('who follows a ticket', () => {
+  it('is listed for the team, and follows subscribing and unsubscribing', async () => {
+    const made = await h.call(admin, 'POST', `/tenants/${tenantId}/tickets`, { subject: 'Watch this one', body: 'Please', audience: 'organisation' });
+    const on = await h.call(admin, 'PUT', `/tickets/${made.body.id}/subscription`, { subscribed: true });
+    expect(on.body).toMatchObject({ subscribed: true, subscribers: [{ id: adminId }] });
+    const off = await h.call(admin, 'PUT', `/tickets/${made.body.id}/subscription`, { subscribed: false });
+    expect(off.body).toMatchObject({ subscribed: false, subscribers: [] });
+  });
+});
+
+describe('adding other followers', () => {
+  it('lets the team add only people who can open the ticket', async () => {
+    const made = await h.call(admin, 'POST', `/tenants/${tenantId}/tickets`, { subject: 'Add a follower', body: 'Please', audience: 'organisation' });
+    const base = `/tenants/${tenantId}/tickets/${made.body.id}/subscribers`;
+    const choices = (await h.call(admin, 'GET', base)).body as { id: string; canView: boolean }[];
+    expect(choices.find((c) => c.id === adminId)?.canView).toBe(true);
+    expect(choices.find((c) => c.id === readerId)?.canView).toBe(false);
+    expect((await h.call(admin, 'PUT', `${base}/${readerId}`, { subscribed: true })).status).toBe(400);
+    expect((await h.call(reader, 'PUT', `${base}/${adminId}`, { subscribed: true })).status).toBe(403);
+    expect((await h.call(admin, 'PUT', `${base}/${adminId}`, { subscribed: true })).body.subscribers).toMatchObject([{ id: adminId }]);
+    expect((await h.call(admin, 'PUT', `${base}/${adminId}`, { subscribed: false })).body.subscribers).toEqual([]);
+  });
+});
+
+describe('assignees and teams', () => {
+  const desk = async () => (await h.call(admin, 'GET', `/tenants/${tenantId}/support/desk`)).body;
+  const raise = async (subject: string) => (await h.call(admin, 'POST', `/tenants/${tenantId}/tickets`, { subject, body: 'Please', audience: 'organisation' })).body.id as string;
+  const listed = async () => ((await h.call(reader, 'GET', `/tenants/${tenantId}/tickets?pageSize=100`)).body.items as { id: string }[]).map((t) => t.id);
+
+  it('lets the assignee open, read notes on and answer a ticket, until it is taken from them', async () => {
+    const id = await raise('For the reader');
+    expect((await h.call(reader, 'GET', `/tickets/${id}`)).status).toBe(404);
+    await h.call(admin, 'POST', `/tickets/${id}/messages`, { body: 'Internal only', internal: true });
+    await h.call(admin, 'PATCH', `/tenants/${tenantId}/tickets/${id}`, { assigneeId: readerId });
+    const seen = await h.call(reader, 'GET', `/tickets/${id}`);
+    expect(seen.body.onTeam).toBe(true);
+    expect(seen.body.messages.map((m: { body: string }) => m.body)).toContain('Internal only');
+    expect(await listed()).toContain(id);
+    expect((await h.call(reader, 'POST', `/tickets/${id}/messages`, { body: 'On it', internal: true })).status).toBe(200);
+    // Working one ticket is not managing the help desk.
+    expect((await h.call(reader, 'PATCH', `/tenants/${tenantId}/tickets/${id}`, { priority: 'high' })).status).toBe(403);
+
+    await h.call(reader, 'PUT', `/tickets/${id}/subscription`, { subscribed: true });
+    await h.call(admin, 'PATCH', `/tenants/${tenantId}/tickets/${id}`, { assigneeId: null });
+    expect((await h.call(reader, 'GET', `/tickets/${id}`)).status).toBe(404);
+    const before = h.mailer.sent.length;
+    await h.call(admin, 'POST', `/tickets/${id}/messages`, { body: 'After they left', internal: true });
+    expect(h.mailer.sent.slice(before).some((m) => m.to === 'reader@coral.org')).toBe(false);
+  });
+
+  it('has the assignee follow the ticket', async () => {
+    const id = await raise('Follows on assignment');
+    const before = h.mailer.sent.length;
+    const res = await h.call(admin, 'PATCH', `/tenants/${tenantId}/tickets/${id}`, { assigneeId: readerId });
+    expect(res.body.subscribers).toMatchObject([{ id: readerId }]);
+    expect(h.mailer.sent.slice(before).filter((m) => m.to === 'reader@coral.org')).toHaveLength(1);
+  });
+
+  it('lets the team a ticket is with open it', async () => {
+    const team = { key: 'readers', label: 'Readers', color: '#0091ff', members: [readerId] };
+    expect((await h.call(admin, 'PUT', `/tenants/${tenantId}/support/desk`, { ...(await desk()), teams: [team], templates: [] })).status).toBe(200);
+    const id = await raise('For the readers');
+    await h.call(admin, 'PATCH', `/tenants/${tenantId}/tickets/${id}`, { team: 'readers' });
+    expect((await h.call(reader, 'GET', `/tickets/${id}`)).status).toBe(200);
+    expect(await listed()).toContain(id);
+  });
+});
+
+describe('comment threads', () => {
+  const raise = async (subject: string) => (await h.call(admin, 'POST', `/tenants/${tenantId}/tickets`, { subject, body: 'Please', audience: 'organisation' })).body.id as string;
+  type Msg = { id: string; body: string; parentId: string | null; resolvedAt: string | null; following: boolean; reactions: { emoji: string; mine: boolean; names: string[] }[] };
+  const say = async (id: string, body: string, internal: boolean, parentId?: string) => {
+    const res = await h.call(admin, 'POST', `/tickets/${id}/messages`, { body, internal, ...(parentId && { parentId }) });
+    return { status: res.status, message: (res.body.messages as Msg[] | undefined)?.find((m) => m.body === body) };
+  };
+
+  it('answers a public comment in its thread, never crossing between public and internal', async () => {
+    const id = await raise('Threaded replies');
+    const open = (await say(id, 'A public answer', false)).message!;
+    const note = (await say(id, 'A private note', true)).message!;
+    expect((await say(id, 'Under the public one', false, open.id)).message!.parentId).toBe(open.id);
+    expect((await say(id, 'Leaking', false, note.id)).status).toBe(400);
+    expect((await say(id, 'Hidden under public', true, open.id)).status).toBe(404);
+    const done = await h.call(admin, 'POST', `/tickets/${id}/messages/${open.id}/resolve`, { resolved: true });
+    expect((done.body.messages as Msg[]).find((m) => m.id === open.id)!.resolvedAt).toBeTruthy();
+  });
+
+  it('adds and takes off a reaction, only on comments the person can read', async () => {
+    const id = await raise('Reactions');
+    const note = (await say(id, 'React to me', true)).message!;
+    const url = `/tickets/${id}/messages/${note.id}/reaction`;
+    const on = await h.call(admin, 'PUT', url, { emoji: '👍', on: true });
+    expect((on.body.messages as Msg[]).find((m) => m.id === note.id)!.reactions).toMatchObject([{ emoji: '👍', mine: true }]);
+    expect((await h.call(reader, 'PUT', url, { emoji: '👍', on: true })).status).toBe(404);
+    expect((await h.call(admin, 'PUT', url, { emoji: 'x', on: true })).status).toBe(400);
+    expect((await h.call(admin, 'PUT', url, { emoji: '👍👍', on: true })).status).toBe(400);
+    expect((await h.call(admin, 'PUT', url, { emoji: '🧑‍💻', on: true })).status).toBe(200);
+    await h.call(admin, 'PUT', url, { emoji: '🧑‍💻', on: false });
+    const off = await h.call(admin, 'PUT', url, { emoji: '👍', on: false });
+    expect((off.body.messages as Msg[]).find((m) => m.id === note.id)!.reactions).toEqual([]);
+  });
+
+  it('emails those who follow a thread, while they may still read it', async () => {
+    const id = await raise('Follow a thread');
+    await h.call(admin, 'PATCH', `/tenants/${tenantId}/tickets/${id}`, { assigneeId: readerId });
+    // Following the thread alone: being assigned also followed the whole ticket.
+    await h.call(reader, 'PUT', `/tickets/${id}/subscription`, { subscribed: false });
+    const note = (await say(id, 'Start of thread', true)).message!;
+    const followed = await h.call(reader, 'PUT', `/tickets/${id}/messages/${note.id}/subscription`, { subscribed: true });
+    expect((followed.body.messages as Msg[]).find((m) => m.id === note.id)!.following).toBe(true);
+    const mailed = async (body: string) => {
+      const before = h.mailer.sent.length;
+      await say(id, body, true, note.id);
+      return h.mailer.sent.slice(before).some((m) => m.to === 'reader@coral.org');
+    };
+    expect(await mailed('You should hear this')).toBe(true);
+    await h.call(admin, 'PATCH', `/tenants/${tenantId}/tickets/${id}`, { assigneeId: null });
+    expect(await mailed('Not this')).toBe(false);
+  });
+});

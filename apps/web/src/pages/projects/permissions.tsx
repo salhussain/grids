@@ -11,10 +11,11 @@ import {
   Select,
   Textarea,
   cx, SectionHead } from '@grids/ui';
-import { Globe, Lock, Network, Pencil, Plus, ShieldCheck, Trash2 } from 'lucide-react';
+import { Globe, Lock, Pencil, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../../api';
 import { useProject } from './context';
+import { PermissionPicker } from './PermissionPicker';
 
 export function usePermissionGroups() {
   const { tenantId, project } = useProject();
@@ -29,8 +30,7 @@ export function GroupSelect({ value, onChange, label = 'Who can see it', id }: {
       <Select id={id} value={value ?? ''} onChange={(e) => onChange(e.target.value || null)}>
         <option value="">Everyone in the project</option>
         {groups.data?.map((g) => (
-          <option key={g.id} value={g.id}>
-            {'  '.repeat(g.depth)}
+          <option key={g.id} value={g.id} data-depth={g.depth}>
             {g.name} and above
           </option>
         ))}
@@ -58,7 +58,7 @@ export function PermissionGroupsPanel() {
   const [editing, setEditing] = useState<PermissionGroupDto | 'new' | null>(null);
   return (
     <>
-      <SectionHead title="Permissions" description="Control who sees each form, dashboard, chart and map overlay. Levels are ordered from the top: a member sees what their level needs, plus anything the levels below it need." actions={can('manager') ? <Button size="sm" icon={Plus} onClick={() => setEditing('new')}>Add permission</Button> : undefined} />
+      <SectionHead title="Permissions" description="Control who sees each form, dashboard, chart and map overlay. Levels are ordered from the top: a member sees what their level needs, plus anything the levels below it need." actions={can('manager') ? <Button icon={Plus} onClick={() => setEditing('new')}>Add permission</Button> : undefined} />
       <Panel flush>
       <ErrorNotice error={groups.error} />
       {groups.data && !groups.data.length ? (
@@ -116,6 +116,9 @@ function GroupDialog({ group, all, onClose }: { group: PermissionGroupDto | null
       ? group.parent
       : (all.find((g) => g.kind === 'admin')?.id ?? null),
   });
+  // This permission and everything under it (the list comes with parents before their children).
+  const below = new Set(group ? [group.id] : []);
+  for (const g of all) if (g.parent && below.has(g.parent)) below.add(g.id);
   const done = (data: PermissionGroupDto[]) => {
     qc.setQueryData(['permission-groups', tenantId, project.key], data);
     onClose();
@@ -154,19 +157,13 @@ function GroupDialog({ group, all, onClose }: { group: PermissionGroupDto | null
         <Field label="Name" intro="Name of the permission">
           <Input icon={ShieldCheck} placeholder="e.g. Country Manager" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
         </Field>
-        <Field label="Parent permission" intro={group?.system ? 'Built-in permissions are always at the top' : 'Members of the parent also see everything this permission sees'}>
-          <Select icon={Network} value={f.parent ?? ''} disabled={group?.system} onChange={(e) => setF({ ...f, parent: e.target.value || null })}>
-            {group?.system && <option value="">Top level</option>}
-            {all
-              .filter((g) => g.id !== group?.id && g.kind !== 'public')
-              .map((g) => (
-                <option key={g.id} value={g.id}>
-                  {'  '.repeat(g.depth)}
-                  {g.name}
-                </option>
-              ))}
-          </Select>
-        </Field>
+        {/* Built-in permissions are always at the root: there is nothing to choose. */}
+        {!group?.system && (
+          <Field label="Parent permission" intro="Members of the parent also see everything this permission sees">
+            {/* A permission cannot sit under itself or anything below it. */}
+            <PermissionPicker single groups={all.filter((g) => g.kind !== 'public' && !below.has(g.id))} value={f.parent ? [f.parent] : []} onChange={([id]) => setF({ ...f, parent: id ?? null })} />
+          </Field>
+        )}
         <Field label="Description" intro="What this permission is for">
           <Textarea placeholder="e.g. Oversees data for one country" value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} rows={2} />
         </Field>

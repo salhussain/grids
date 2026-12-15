@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startHarness } from './harness.js';
 
-// The helpdesk and fleet templates: they install, every dashboard widget answers, and fleet maintenance runs by itself.
+// The fleet template: it installs, every dashboard widget answers, and fleet maintenance runs by itself.
 let h: Awaited<ReturnType<typeof startHarness>>;
 let tenantId: string;
 let admin: string;
@@ -21,15 +21,6 @@ const widgetsAnswer = async (key: string) => {
   expect(dashboards.length).toBeGreaterThan(0);
   for (const d of dashboards) for (const w of d.widgets) if (w.query) expect((await h.call(admin, 'POST', `${p(key)}/query`, w.query)).status, `${d.key}/${w.id}`).toBe(200);
 };
-
-describe('helpdesk', () => {
-  it('installs with tickets, a request form and a dashboard that answers', async () => {
-    const key = await install('Help desk', 'helpdesk');
-    const work = (await h.call(admin, 'GET', `${p(key)}/work?type=ticket`)).body;
-    expect(work.total).toBe(10);
-    await widgetsAnswer(key);
-  });
-});
 
 describe('fleet', () => {
   it('installs vehicles, drivers, forms, maintenance schedules and jobs', async () => {

@@ -162,7 +162,7 @@ export class JobService {
     }
     const ids = input.steps.map((s) => s.id);
     if (new Set(ids).size !== ids.length) throw badRequest('Step ids must be unique');
-    if (input.runOnUpload && !input.steps.some((s) => s.type === 'file.parse')) throw badRequest('Only jobs that parse a file can run on upload');
+    if (input.runOnUpload && !input.steps.some((s) => s.type === 'file.parse')) throw badRequest('Only automations that read a file can run on upload');
     const values = {
       key: input.key,
       name: input.name,
@@ -184,7 +184,7 @@ export class JobService {
         let id: string;
         if (existingKey) {
           const cur = await tx.selectFrom('job').select('id').where('project_id', '=', a.project.id).where('key', '=', existingKey).executeTakeFirst();
-          if (!cur) throw notFound('Job');
+          if (!cur) throw notFound('Automation');
           id = cur.id;
           await tx.updateTable('job').set(values).where('id', '=', id).execute();
         } else {
@@ -199,7 +199,7 @@ export class JobService {
         if (token !== cur.webhook_token) await tx.updateTable('job').set({ webhook_token: token }).where('id', '=', id).execute();
       });
     } catch (e) {
-      if (isUniqueViolation(e)) throw conflict('Key taken', `A job with key "${input.key}" already exists.`);
+      if (isUniqueViolation(e)) throw conflict('Key taken', `An automation with key "${input.key}" already exists.`);
       throw e;
     }
     await audit(this.ctx, actor.id, tenantId, existingKey ? 'job.updated' : 'job.created', { project: a.project.key, job: input.key, schedule: input.schedule });
@@ -219,7 +219,7 @@ export class JobService {
     await this.usage?.assertRun(tenantId);
     const runId = await this.projects.cellTx(tenantId, async (tx) => {
       const job = await tx.selectFrom('job').select(['id']).where('project_id', '=', a.project.id).where('key', '=', key).executeTakeFirst();
-      if (!job) throw notFound('Job');
+      if (!job) throw notFound('Automation');
       return this.enqueueIdle(tx, tenantId, a.project.id, job.id, 'manual', actor.id);
     });
     return (await this.run(actor, tenantId, project, runId)) as RunDto;
@@ -247,7 +247,7 @@ export class JobService {
   /** Queues a run unless the job already has one queued or in progress. */
   private async enqueueIdle(tx: Parameters<Parameters<ProjectService['cellTx']>[1]>[0], tenantId: string, projectId: string, jobId: string, trigger: string, actorId: string | null) {
     const busy = await tx.selectFrom('run').select('id').where('job_id', '=', jobId).where('status', 'in', ['queued', 'running']).executeTakeFirst();
-    if (busy) throw conflict('Already running', 'This job already has a run queued or in progress.');
+    if (busy) throw conflict('Already running', 'This automation already has a run queued or in progress.');
     return enqueueRun(tx, { tenantId, projectId, jobId, trigger, triggeredBy: actorId });
   }
 
@@ -322,7 +322,7 @@ export class JobService {
     const runId = await this.projects.cellTx(tenantId, async (tx) => {
       const job = await tx.selectFrom('job').select(['id', 'project_id', 'enabled', 'triggers']).where('webhook_token', '=', token).executeTakeFirst();
       if (!job || !JobTriggers.parse(job.triggers ?? {}).webhook) throw notFound('Webhook');
-      if (!job.enabled) throw conflict('Job paused', 'This job is paused, so its webhook is not accepting deliveries.');
+      if (!job.enabled) throw conflict('Automation paused', 'This automation is paused, so its webhook is not accepting deliveries.');
       // Every delivery is its own run: payloads differ, so they are never coalesced.
       return enqueueRun(tx, { tenantId, projectId: job.project_id, jobId: job.id, trigger: 'webhook', context: { rows } });
     });

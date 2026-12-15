@@ -98,7 +98,8 @@ export class OrgTypeService {
         name: input.name,
         plural: input.plural,
         icon: input.icon,
-        color: input.color,
+        // Organisation types have no project to take a colour from.
+        color: input.color ?? '#0f62fe',
         geometry: input.geometry,
         marker: JSON.stringify(input.marker),
         attributes: JSON.stringify(input.attributes),

@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import type { OrgTicketUpdate, TicketDetail } from '@grids/schema';
 import {
@@ -33,14 +33,18 @@ import {
   StickyNote,
   X,
   Zap,
+  Boxes,
+  UserRound,
+  UserRoundPlus,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../../api';
 import { ticketRoute } from '../../router';
 import { useMe, useCan, useWorkspace } from '../../session';
 import { Relations, SubIssues } from './Links';
 import { TicketMenu } from './TicketMenu';
-import { Overview, Timeline } from './Timeline';
+import { DueAndReminder, TicketUrls } from './TicketExtras';
+import { EditHistory, Overview, Timeline, openingOf } from './Timeline';
 import {
   Avatar,
   KIND_TEXT,
@@ -55,6 +59,9 @@ import {
   stageIcon,
   useDesk,
   useHandlers,
+  TeamMark,
+  personIcon,
+  assigneeOptions,
 } from './shared';
 
 /** Reply to the person, or leave a note for the team, with files and ready-made replies. */
@@ -299,6 +306,149 @@ function Composer({
 const row =
   'flex h-9 w-full items-center gap-3 px-2 text-start text-[15px] hover:bg-zinc-100 disabled:cursor-default disabled:hover:bg-transparent';
 
+/** The followers' avatars, which open the list of who follows the ticket. */
+function Subscribers({
+  t,
+  onChange,
+  children,
+}: {
+  t: TicketDetail;
+  onChange(d: TicketDetail): void;
+  children: ReactNode;
+}) {
+  const toast = useToast();
+  const people = useQuery({
+    // Who can open the ticket changes with who has it.
+    queryKey: ['subscriber-choices', t.id, t.assignee?.id, t.team],
+    queryFn: () => api.subscriberChoices(t.tenantId, t.id),
+    // The list stays as it was while the new one is fetched.
+    placeholderData: keepPreviousData,
+    staleTime: 60_000,
+  });
+  const set = useMutation({
+    mutationFn: ({ id, on }: { id: string; on: boolean }) =>
+      api.setSubscriber(t.tenantId, t.id, id, on),
+    onSuccess: onChange,
+    onError: (e) => toast(e instanceof Error ? e.message : 'That could not be changed'),
+  });
+  const following = t.subscribers.map((s) => s.id);
+  const all = people.data ?? [];
+  // Those already following first.
+  const listed = [
+    ...all.filter((p) => following.includes(p.id)),
+    ...all.filter((p) => !following.includes(p.id)),
+  ];
+  return (
+    <Listbox
+      dense
+      searchable
+      align="end"
+      searchPlaceholder="Change subscribers…"
+      label="Change subscribers"
+      value={null}
+      values={following}
+      onChangeMany={(next) => {
+        const added = next.find((id) => !following.includes(id));
+        const id = added ?? following.find((x) => !next.includes(x));
+        if (id) set.mutate({ id, on: !!added });
+      }}
+      trigger={{
+        className: 'flex min-h-6 items-center rounded-full',
+        children: t.subscribers.length ? (
+          children
+        ) : (
+          <UserRoundPlus className="size-4 text-zinc-500" />
+        ),
+      }}
+      options={listed.map((p) => {
+        const on = following.includes(p.id);
+        const note = !p.canView && !on ? 'No access' : t.assignee?.id === p.id ? 'Assignee' : null;
+        return {
+          value: p.id,
+          text: p.name,
+          label: (
+            <>
+              {p.name}
+              {note && <span className="ms-2 text-xs text-zinc-400">{note}</span>}
+            </>
+          ),
+          icon: personIcon(p.name),
+          group: on ? undefined : following.length ? 'Others' : undefined,
+          disabled: !p.canView && !on,
+        };
+      })}
+    />
+  );
+}
+
+/** "Activity", with who follows the ticket and a way to start or stop following it. */
+function ActivityHeading({
+  t,
+  manage,
+  onChange,
+}: {
+  t: TicketDetail;
+  /** The team can add and remove other followers. */
+  manage: boolean;
+  onChange(d: TicketDetail): void;
+}) {
+  const toast = useToast();
+  const follow = useMutation({
+    mutationFn: () => api.setTicketSubscribed(t.id, !t.subscribed),
+    onSuccess: (d) => (
+      onChange(d),
+      toast(d.subscribed ? 'You’ll get an email when it changes' : 'Unsubscribed')
+    ),
+    onError: (e) => toast(e instanceof Error ? e.message : 'That could not be changed'),
+  });
+  const shown = t.subscribers.slice(0, 4);
+  const more = t.subscribers.length - shown.length;
+  const stack = (
+    <span
+      className="flex items-center -space-x-1.5"
+      role="img"
+      aria-label={`Subscribers: ${t.subscribers.map((s) => s.name).join(', ')}`}
+    >
+      {shown.map((s) => (
+        <span key={s.id} title={s.name} className="flex rounded-full ring-2 ring-snow">
+          <Avatar name={s.name} size={20} />
+        </span>
+      ))}
+      {more > 0 && (
+        <span
+          title={t.subscribers
+            .slice(4)
+            .map((s) => s.name)
+            .join(', ')}
+          className="num z-10 flex size-5 items-center justify-center rounded-full bg-zinc-200 text-[10px] text-zinc-600 ring-2 ring-snow"
+        >
+          +{more}
+        </span>
+      )}
+    </span>
+  );
+  return (
+    <div className="flex items-center gap-3 border-t border-zinc-200 pt-4 pe-2">
+      <h2 className="me-auto text-base font-semibold tracking-tight">Activity</h2>
+      <button
+        type="button"
+        disabled={follow.isPending}
+        onClick={() => follow.mutate()}
+        className="text-xs font-medium text-zinc-500 hover:text-ink disabled:opacity-50"
+      >
+        {t.subscribed ? 'Unsubscribe' : 'Subscribe'}
+      </button>
+      {manage ? (
+        <Subscribers t={t} onChange={onChange}>
+          {stack}
+        </Subscribers>
+      ) : (
+        shown.length > 0 && stack
+      )}
+    </div>
+  );
+}
+
 /** The ticket: the conversation in the middle, its properties (stage, priority, person, labels) at the side. */
 export function TicketPage() {
   const { ticketId, tenantId } = ticketRoute.useParams();
@@ -318,8 +468,8 @@ export function TicketPage() {
       q.state.data?.channel === 'help' && q.state.data.stage?.kind !== 'done' ? 2_000 : live,
   });
   const [escalating, setEscalating] = useState(false);
+  const [history, setHistory] = useState(false);
   const [note, setNote] = useState('');
-  const end = useRef<HTMLDivElement>(null);
   // In a chat, a new message from the person makes a sound for the team (not when the page first loads).
   const heard = useRef<number | null>(null);
   useEffect(() => {
@@ -342,10 +492,6 @@ export function TicketPage() {
     mutationFn: () => api.escalateTicket(tenantId, ticketId, note || undefined),
     onSuccess: (d) => (updated(d), setEscalating(false)),
   });
-  const count = ticket.data?.messages.length ?? 0;
-  useEffect(() => {
-    end.current?.scrollIntoView({ block: 'end' });
-  }, [count]);
   if (ticket.isPending) return <Loading />;
   if (ticket.isError) return <ErrorNotice error={ticket.error} />;
   const t = ticket.data;
@@ -367,7 +513,16 @@ export function TicketPage() {
         <span aria-hidden>/</span>
         <span className="font-mono text-zinc-700">#{t.number}</span>
         <span className="ms-auto flex items-center gap-2">
-          <TicketMenu tenantId={tenantId} t={t} editable={editable} onChange={updated} />
+          <TicketMenu
+            tenantId={tenantId}
+            t={t}
+            editable={editable}
+            onChange={updated}
+            onEscalate={editable && !t.escalatedAt ? () => setEscalating(true) : undefined}
+            onHistory={
+              mine && manager && openingOf(t.messages) ? () => setHistory(true) : undefined
+            }
+          />
           <button
             type="button"
             onClick={() =>
@@ -385,7 +540,8 @@ export function TicketPage() {
                 size="sm"
                 variant="secondary"
                 icon={RotateCcw}
-                loading={patch.isPending}
+                // Busy for its own change only, not while the assignee or a label is being saved.
+                loading={patch.isPending && !!patch.variables?.stage}
                 onClick={() =>
                   patch.mutate({
                     stage: stages.find((s) => s.kind === 'active')?.key ?? stages[0]?.key,
@@ -398,7 +554,7 @@ export function TicketPage() {
               <Button
                 size="sm"
                 icon={Check}
-                loading={patch.isPending}
+                loading={patch.isPending && !!patch.variables?.stage}
                 onClick={() => patch.mutate({ stage: stages.find((s) => s.kind === 'done')?.key })}
               >
                 Mark resolved
@@ -411,26 +567,9 @@ export function TicketPage() {
         <div className="min-w-0 space-y-4">
           <header className="border-b border-zinc-200 pb-4">
             <h1 className="text-[26px] leading-tight font-semibold tracking-tight">{t.subject}</h1>
-            <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm text-zinc-600">
-              <span className="inline-flex items-center gap-1.5 text-sm text-zinc-800">
-                <StageDot kind={t.stage?.kind ?? 'open'} stageKey={t.stage?.key} />{' '}
-                {t.stage?.label ?? 'With Grids'}
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <PriorityIcon priority={t.priority} /> {PRIORITY_LABEL[t.priority]}
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                {t.assignee ? (
-                  <>
-                    <Avatar name={t.assignee.name} size={18} /> {t.assignee.name}
-                  </>
-                ) : (
-                  <span className="text-zinc-400">Unassigned</span>
-                )}
-              </span>
-              <span className="ms-auto text-xs text-zinc-400">Opened {relTime(t.createdAt)}</span>
-            </div>
-            <div className="mt-2.5 flex flex-wrap items-center gap-2 empty:hidden">
+            {/* Stage, priority and who has it are in the properties at the side. */}
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <span className="me-1 text-xs text-zinc-400">Opened {relTime(t.createdAt)}</span>
               {labels.map((l) => (
                 <LabelChip key={l.key} label={l} />
               ))}
@@ -449,15 +588,19 @@ export function TicketPage() {
             </div>
           </header>
           <ErrorNotice error={patch.error ?? escalate.error} />
-          <Overview t={t} me={me.id} team={editable} onChange={updated} />
+          <Overview t={t} me={me.id} team={editable || t.onTeam} onChange={updated} />
           <SubIssues
             tenantId={tenantId}
             t={t}
             editable={editable && t.audience === 'organisation'}
             onChange={updated}
           />
-          <h2 className="pt-2 text-sm font-medium text-zinc-500">Activity</h2>
-          <Timeline t={t} me={me.id} team={editable} onChange={updated} />
+          <ActivityHeading
+            t={t}
+            manage={manager && t.audience === 'organisation'}
+            onChange={updated}
+          />
+          <Timeline t={t} me={me.id} team={editable || t.onTeam} onChange={updated} />
           {t.visitorTyping && (
             <div className="flex items-start gap-3 ps-0.5 opacity-70" aria-live="polite">
               <Avatar name={t.visitorTyping.name} size={22} />
@@ -483,7 +626,6 @@ export function TicketPage() {
               </div>
             </div>
           )}
-          <div ref={end} />
           {can('support.create') && t.status !== 'closed' && (
             <>
               {done && (
@@ -493,7 +635,7 @@ export function TicketPage() {
               )}
               <Composer
                 t={t}
-                canNote={mine ? manager : false}
+                canNote={mine ? manager || t.onTeam : false}
                 canClose={editable && !done}
                 onSent={updated}
               />
@@ -506,6 +648,8 @@ export function TicketPage() {
           <section>
             <h2 className="mb-1 px-2 text-sm font-medium text-zinc-500">Properties</h2>
             <Listbox
+              dense
+              beside
               searchable
               label="Stage"
               align="end"
@@ -529,6 +673,8 @@ export function TicketPage() {
               onChange={(stage) => patch.mutate({ stage })}
             />
             <Listbox
+              dense
+              beside
               searchable
               label="Priority"
               align="end"
@@ -549,7 +695,48 @@ export function TicketPage() {
               }))}
               onChange={(priority) => patch.mutate({ priority })}
             />
+            {(!!desk.data?.teams.length || t.team) && t.audience === 'organisation' && (
+              <Listbox
+                dense
+                beside
+                searchable
+                label="Team"
+                align="end"
+                value={t.team ?? '__none'}
+                disabled={!editable}
+                trigger={{
+                  className: row,
+                  children: (() => {
+                    const team = desk.data?.teams.find((x) => x.key === t.team);
+                    return team ? (
+                      <>
+                        <span className="flex size-5 items-center justify-center">
+                          <TeamMark color={team.color} />
+                        </span>
+                        <span className="truncate">{team.label}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Boxes className="size-5 text-zinc-400" />
+                        <span className="text-zinc-500">No team</span>
+                      </>
+                    );
+                  })(),
+                }}
+                options={[
+                  { value: '__none', label: 'No team', icon: Boxes },
+                  ...(desk.data?.teams ?? []).map((x) => ({
+                    value: x.key,
+                    label: x.label,
+                    icon: dotIcon(x.color),
+                  })),
+                ]}
+                onChange={(v) => patch.mutate({ team: v === '__none' ? null : v })}
+              />
+            )}
             <Listbox
+              dense
+              beside
               searchable
               label="Assignee"
               align="end"
@@ -564,30 +751,22 @@ export function TicketPage() {
                   </>
                 ) : (
                   <>
-                    <span className="inline-block size-5 rounded-full border border-dashed border-zinc-300" />{' '}
+                    <span className="flex size-5 items-center justify-center rounded-full border border-dashed border-zinc-400">
+                      <UserRound className="size-3 text-zinc-400" />
+                    </span>
                     <span className="text-zinc-500">Unassigned</span>
                   </>
                 ),
               }}
-              options={[
-                { value: '__none', label: 'Unassigned' },
-                ...(handlers.data ?? []).map((h) => ({
-                  value: h.id,
-                  label: h.id === me.id ? `${h.name} (you)` : h.name,
-                  description: h.email ?? undefined,
-                })),
-              ]}
+              searchPlaceholder="Assign to…"
+              options={assigneeOptions(handlers.data ?? [], {
+                me: me.id,
+                current: t.assignee?.id,
+                team: desk.data?.teams.find((x) => x.key === t.team),
+              })}
               onChange={(v) => patch.mutate({ assigneeId: v === '__none' ? null : v })}
             />
-            {editable && t.assignee?.id !== me.id && (
-              <button
-                type="button"
-                onClick={() => patch.mutate({ assigneeId: me.id })}
-                className="ms-9 text-xs text-accent-700 hover:underline"
-              >
-                Assign to me
-              </button>
-            )}
+            <DueAndReminder tenantId={tenantId} t={t} editable={editable} onChange={updated} />
           </section>
 
           <section>
@@ -606,6 +785,8 @@ export function TicketPage() {
               ))}
               {editable && (
                 <Listbox
+                  dense
+                  beside
                   searchable
                   label="Add a label"
                   align="end"
@@ -636,6 +817,7 @@ export function TicketPage() {
             editable={editable && t.audience === 'organisation'}
             onChange={updated}
           />
+          <TicketUrls tenantId={tenantId} t={t} editable={editable} onChange={updated} />
 
           {editable && !t.escalatedAt && (
             <section>
@@ -656,6 +838,13 @@ export function TicketPage() {
         </aside>
       </div>
 
+      {history && openingOf(t.messages) && (
+        <EditHistory
+          m={openingOf(t.messages)!}
+          title="Description history"
+          onClose={() => setHistory(false)}
+        />
+      )}
       {escalating && (
         <Dialog
           open

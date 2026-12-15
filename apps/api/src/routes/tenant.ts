@@ -9,6 +9,7 @@ import {
   OrgInsightsDto,
   OrgTicketUpdate,
   EditMessageInput,
+  ReactionInput,
   ResolveThreadInput,
   HelpDeskConfig,
   SUPPORT_ATTACHMENT_MAX_BYTES,
@@ -45,6 +46,11 @@ import {
   SupportSiteCheckInput,
   SupportTypingInput,
   TicketLinkInput,
+  TicketUrlInput,
+  SubscribeInput,
+  SubscriberChoice,
+  ReminderInput,
+  ApplyTemplateInput,
   TicketListQuery,
   TicketStats,
   TicketSummary,
@@ -359,12 +365,57 @@ export const tenantRoutes: FastifyPluginAsyncZod<AuthDeps> = async (app, deps) =
   app.post('/tickets/:ticketId/messages/:messageId/resolve', { schema: { params: MessageParams, body: ResolveThreadInput, response: { 200: TicketDetail } } }, (req) =>
     services.support.resolveThread(actorOf(req), req.params.ticketId, req.params.messageId, req.body.resolved),
   );
+  app.put('/tickets/:ticketId/messages/:messageId/reaction', { schema: { params: MessageParams, body: ReactionInput, response: { 200: TicketDetail } } }, (req) =>
+    services.support.react(actorOf(req), req.params.ticketId, req.params.messageId, req.body.emoji, req.body.on),
+  );
+  app.put('/tickets/:ticketId/messages/:messageId/subscription', { schema: { params: MessageParams, body: SubscribeInput, response: { 200: TicketDetail } } }, (req) =>
+    services.support.followThread(actorOf(req), req.params.ticketId, req.params.messageId, req.body.subscribed),
+  );
 
   const OrgTicket = T.extend({ ticketId: z.uuid() });
   app.patch(
     '/tenants/:tenantId/tickets/:ticketId',
     { schema: { params: OrgTicket, body: OrgTicketUpdate, response: { 200: TicketDetail } } },
     (req) => services.support.orgUpdate(actorOf(req), req.params.tenantId, req.params.ticketId, req.body),
+  );
+  app.delete('/tenants/:tenantId/tickets/:ticketId', { schema: { params: OrgTicket } }, async (req, reply) => {
+    await services.support.remove(actorOf(req), req.params.tenantId, req.params.ticketId);
+    return reply.status(204).send();
+  });
+  app.post(
+    '/tenants/:tenantId/tickets/:ticketId/urls',
+    { schema: { params: OrgTicket, body: TicketUrlInput, response: { 200: TicketDetail } } },
+    (req) => services.support.addUrl(actorOf(req), req.params.tenantId, req.params.ticketId, req.body),
+  );
+  app.delete(
+    '/tenants/:tenantId/tickets/:ticketId/urls/:urlId',
+    { schema: { params: OrgTicket.extend({ urlId: z.uuid() }), response: { 200: TicketDetail } } },
+    (req) => services.support.removeUrl(actorOf(req), req.params.tenantId, req.params.ticketId, req.params.urlId),
+  );
+  app.post(
+    '/tenants/:tenantId/tickets/:ticketId/template',
+    { schema: { params: OrgTicket, body: ApplyTemplateInput, response: { 200: TicketDetail } } },
+    (req) => services.support.applyTemplate(actorOf(req), req.params.tenantId, req.params.ticketId, req.body.template),
+  );
+  app.put(
+    '/tickets/:ticketId/subscription',
+    { schema: { params: Ticket, body: SubscribeInput, response: { 200: TicketDetail } } },
+    (req) => services.support.setSubscribed(actorOf(req), req.params.ticketId, req.body.subscribed),
+  );
+  app.get(
+    '/tenants/:tenantId/tickets/:ticketId/subscribers',
+    { schema: { params: z.object({ tenantId: z.uuid(), ticketId: z.uuid() }), response: { 200: z.array(SubscriberChoice) } } },
+    (req) => services.support.subscriberChoices(actorOf(req), req.params.tenantId, req.params.ticketId),
+  );
+  app.put(
+    '/tenants/:tenantId/tickets/:ticketId/subscribers/:userId',
+    { schema: { params: z.object({ tenantId: z.uuid(), ticketId: z.uuid(), userId: z.uuid() }), body: SubscribeInput, response: { 200: TicketDetail } } },
+    (req) => services.support.setSubscriber(actorOf(req), req.params.tenantId, req.params.ticketId, req.params.userId, req.body.subscribed),
+  );
+  app.put(
+    '/tickets/:ticketId/reminder',
+    { schema: { params: Ticket, body: ReminderInput, response: { 200: TicketDetail } } },
+    (req) => services.support.setReminder(actorOf(req), req.params.ticketId, req.body.remindAt),
   );
   app.post(
     '/tenants/:tenantId/tickets/:ticketId/escalate',

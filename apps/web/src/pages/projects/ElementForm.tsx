@@ -1,8 +1,9 @@
 import { ALLOWED_AGGREGATIONS, Key, type DataElementDto } from '@grids/schema';
-import { Button, ErrorNotice, Field, Input, Listbox, Textarea } from '@grids/ui';
+import { Button, ErrorNotice, Input, Listbox, Textarea } from '@grids/ui';
 import { Hash, KeyRound, Layers, Lock, Plus, Ruler, Tag, ToggleLeft, Type, type LucideIcon } from 'lucide-react';
 import { useState } from 'react';
 import { aggregationOptions } from './aggregations';
+import { SettingRow } from './fields';
 
 export interface ElementDraft {
   /** The group it is in; its key only has to be unique there. */
@@ -76,13 +77,14 @@ export function ElementForm({
   };
   const allowed = ALLOWED_AGGREGATIONS[value.valueType];
   const takenKeys = taken.filter((t) => t.group === value.group).map((t) => t.key);
-  const problem = keyLocked ? undefined : keyProblem(value.key, takenKeys);
+  // Nothing is flagged on a form nobody has typed in yet.
+  const problem = keyLocked || (!value.key && !value.name) ? undefined : keyProblem(value.key, takenKeys);
   return (
-    <div className="grid gap-4 sm:grid-cols-2">
-      <Field label="Name" intro="Shown in dashboards and reports" className="sm:col-span-2">
-        <Input icon={Tag} autoFocus value={value.name} maxLength={80} onChange={(e) => put({ name: e.target.value, ...(autoKey && !keyLocked && { key: freeKey(e.target.value, takenKeys) }) })} />
-      </Field>
-      <Field label="Group" intro="Keys only need to be unique inside a group" className="sm:col-span-2">
+    <div className="@container space-y-5">
+      <SettingRow title="Name" help="Shown in dashboards and reports">
+        <Input icon={Tag} aria-label="Name" autoFocus value={value.name} maxLength={80} onChange={(e) => put({ name: e.target.value, ...(autoKey && !keyLocked && { key: freeKey(e.target.value, takenKeys) }) })} />
+      </SettingRow>
+      <SettingRow title="Group" help="Keys only need to be unique inside a group">
         <Listbox
           label="Group"
           value={value.group}
@@ -97,34 +99,34 @@ export function ElementForm({
             onChange({ ...value, group, ...(autoKey && !keyLocked && { key: freeKey(value.name, taken.filter((t) => t.group === group).map((t) => t.key)) }) });
           }}
         />
-      </Field>
-      {creating && onNewGroup && (
-          <div className="space-y-2 sm:col-span-2 border border-zinc-200 bg-zinc-50/60 p-3">
-            <ErrorNotice error={creating.error} />
-            <div className="flex items-center gap-2">
-              <Input
-                autoFocus
-                aria-label="Name of the new group"
-                placeholder="e.g. Site visits"
-                value={creating.name}
-                maxLength={80}
-                onChange={(e) => setCreating({ ...creating, name: e.target.value })}
-                onKeyDown={(e) => e.key === 'Enter' && creating.name.trim() && (e.preventDefault(), void make())}
-              />
-              <Button disabled={!creating.name.trim()} loading={creating.busy} onClick={() => void make()}>
-                Add group
-              </Button>
-              <Button variant="ghost" onClick={() => setCreating(null)}>
-                Cancel
-              </Button>
+        {creating && onNewGroup && (
+            <div className="mt-2 space-y-2 border border-zinc-200 bg-zinc-50/60 p-3">
+              <ErrorNotice error={creating.error} />
+              <div className="flex items-center gap-2">
+                <Input
+                  autoFocus
+                  aria-label="Name of the new group"
+                  placeholder="e.g. Site visits"
+                  value={creating.name}
+                  maxLength={80}
+                  onChange={(e) => setCreating({ ...creating, name: e.target.value })}
+                  onKeyDown={(e) => e.key === 'Enter' && creating.name.trim() && (e.preventDefault(), void make())}
+                />
+                <Button disabled={!creating.name.trim()} loading={creating.busy} onClick={() => void make()}>
+                  Add group
+                </Button>
+                <Button variant="ghost" onClick={() => setCreating(null)}>
+                  Cancel
+                </Button>
+              </div>
             </div>
-          </div>
-        )}
-
-      <Field label="Key" intro="Used in forms, jobs and queries" error={problem} className="sm:col-span-2">
-        <Input icon={keyLocked ? Lock : KeyRound} value={value.key} disabled={keyLocked} className="font-mono" onChange={(e) => put({ key: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, '') })} />
-      </Field>
-      <Field label="Type" intro="What a reading is">
+          )}
+      </SettingRow>
+      <SettingRow title="Key" help="Used in forms, automations and queries">
+        <Input icon={keyLocked ? Lock : KeyRound} aria-label="Key" aria-invalid={problem ? true : undefined} value={value.key} disabled={keyLocked} className="font-mono" onChange={(e) => put({ key: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, '') })} />
+        {problem && <p className="mt-1 text-xs text-red-700">{problem}</p>}
+      </SettingRow>
+      <SettingRow title="Type" help="What a reading is">
         <Listbox
           label="Type"
           value={value.valueType}
@@ -132,23 +134,23 @@ export function ElementForm({
           options={(['number', 'text', 'boolean'] as const).map((t) => ({ value: t, label: TYPE_LABEL[t], icon: TYPE_ICON[t] }))}
           onChange={(valueType) => put({ valueType, aggregation: ALLOWED_AGGREGATIONS[valueType].includes(value.aggregation) ? value.aggregation : ALLOWED_AGGREGATIONS[valueType][0]!, ...(valueType !== 'number' && { unit: '' }) })}
         />
-      </Field>
-      <Field label="Aggregation" intro={value.valueType === 'text' ? 'Text can only be counted' : 'How several readings combine'}>
+      </SettingRow>
+      <SettingRow title="Aggregation" help={value.valueType === 'text' ? 'Text can only be counted' : 'How several readings combine'}>
         <Listbox label="Aggregation" value={value.aggregation} disabled={allowed.length === 1} options={aggregationOptions(allowed, value.valueType === 'boolean')} onChange={(aggregation) => put({ aggregation })} />
-      </Field>
+      </SettingRow>
       {typeLocked && lockedBecause && (
-        <p className="flex items-start gap-1.5 text-xs text-zinc-500 sm:col-span-2">
+        <p className="flex items-start gap-1.5 text-xs text-zinc-500">
           <Lock className="mt-0.5 size-3 shrink-0" aria-hidden /> {lockedBecause}
         </p>
       )}
       {value.valueType === 'number' && (
-        <Field label="Unit" intro="e.g. cases, kg, hours" className="sm:col-span-2">
-          <Input icon={Ruler} value={value.unit} maxLength={20} onChange={(e) => put({ unit: e.target.value })} />
-        </Field>
+        <SettingRow title="Unit" help="e.g. cases, kg, hours">
+          <Input icon={Ruler} aria-label="Unit" value={value.unit} maxLength={20} onChange={(e) => put({ unit: e.target.value })} />
+        </SettingRow>
       )}
-      <Field label="Description" intro="What it measures, and how" className="sm:col-span-2">
-        <Textarea value={value.description} maxLength={300} className="min-h-16" onChange={(e) => put({ description: e.target.value })} />
-      </Field>
+      <SettingRow title="Description" help="What it measures, and how">
+        <Textarea aria-label="Description" value={value.description} maxLength={300} className="min-h-16" onChange={(e) => put({ description: e.target.value })} />
+      </SettingRow>
     </div>
   );
 }

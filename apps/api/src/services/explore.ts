@@ -165,7 +165,7 @@ export class ExploreService {
         if (!input.element === !input.dataset) throw badRequest('Choose an indicator or a dataset to colour the map by');
         if (input.element) {
           const el = await tx.selectFrom('data_element').select('id').where('project_id', '=', a.project.id).where('ref', '=', input.element).executeTakeFirst();
-          if (!el) throw badRequest(`Unknown data element "${input.element}"`);
+          if (!el) throw badRequest(`Unknown indicator "${input.element}"`);
         }
         if (input.dataset) {
           const d = input.dataset;
@@ -440,25 +440,28 @@ export class ExploreService {
 
   // ---------- search ----------
 
-  async searchIn(tx: Tx, projectId: string, roots: Scope, q: string): Promise<SearchHit[]> {
+  async searchIn(tx: Tx, projectId: string, roots: Scope, q: string, type?: string, browse = false): Promise<SearchHit[]> {
     const term = q.trim().toLowerCase().replace(/[%_\\]/g, (c) => `\\${c}`);
-    if (!term) return [];
+    // Nothing typed lists the first few to pick from, where asked (a picker); otherwise there is nothing to show.
+    if (!term && !browse) return [];
     const rows = await sql<PlaceRow & { trail: string | null }>`
       select ${placeSelect},
         (select string_agg(a.name, ' › ' order by nlevel(a.path)) from entity a
           where (a.project_id = e.project_id or a.project_id is null) and a.path @> e.path and a.path <> e.path) as trail
       from entity e join entity_type t on t.id = e.type_id
       where ${inProject('e', projectId)} and not t.system and (lower(e.name) like ${`%${term}%`} or lower(e.code) = ${term})
+        ${type ? sql`and t.key = ${type}` : sql``}
         ${scopeAnd('e.path', roots)}
       order by (lower(e.name) like ${`${term}%`}) desc, nlevel(e.path), e.name
-      limit 12
+      limit ${term ? 12 : 50}
     `.execute(tx);
     return rows.rows.map((r) => ({ ...toPlace(r), path: r.trail ?? '' }));
   }
 
-  async search(actor: Actor, tenantId: string, project: string, q: string): Promise<SearchHit[]> {
+  /** Places and things by name or code; with a type, only that kind. */
+  async search(actor: Actor, tenantId: string, project: string, q: string, type?: string): Promise<SearchHit[]> {
     const a = await this.projects.access(actor, tenantId, project);
-    return this.projects.cellTx(tenantId, (tx) => this.searchIn(tx, a.project.id, a.roots, q));
+    return this.projects.cellTx(tenantId, (tx) => this.searchIn(tx, a.project.id, a.roots, q, type, true));
   }
 
   // ---------- public projects ----------

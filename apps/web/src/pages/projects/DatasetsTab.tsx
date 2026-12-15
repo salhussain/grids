@@ -25,11 +25,11 @@ import {
   BarChart3,
   ClipboardList,
   Database,
-  CheckCircle2,
   ChevronRight,
   FileUp,
   Globe,
   Layers,
+  MapPin,
   Pencil,
   Plus,
   RefreshCw,
@@ -40,8 +40,9 @@ import {
   Type,
   Upload,
   X,
+  ArrowLeft,
 } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useRef, useState, type ComponentType, type DragEvent } from 'react';
 import { FilterMenu, type FilterCategory, type FilterValue } from '../support/FilterMenu';
 import { api } from '../../api';
 import { FreshnessBadge } from '@grids/viz';
@@ -50,25 +51,30 @@ import { useProject } from './context';
 import { KIND } from './ConnectionsTab';
 import { DatasetRows } from './DataTab';
 import { parseCsv } from './EntitiesTab';
-import { ChoiceCards } from './fields';
+import { bigTrigger, ChoiceSelect } from './fields';
 import { BRAND_ICON, DATASET_ICON } from './DbIcons';
 
-/** What a dataset is made from. */
+/** Where a dataset's rows come from: the names the list, its filter and the New dataset window all use. */
 const GROUPS = [
-  ['table', 'Tables'],
-  ['sql', 'SQL'],
-  ['code', 'Code'],
-  ['rows', 'Uploaded'],
+  ['database', 'Database'],
+  ['form', 'Forms'],
+  ['entity', 'Entities'],
+  ['file', 'Files and APIs'],
+  ['combined', 'Combined'],
+  ['rows', 'Imported'],
 ] as const;
 type Group = (typeof GROUPS)[number][0];
-const groupOf = (d: DatasetDto): Group =>
-  d.source.type === 'script'
-    ? 'code'
-    : d.kind === 'rows'
-      ? 'rows'
-      : d.kind === 'physical'
-        ? 'table'
-        : 'sql';
+const GROUP_LABEL = Object.fromEntries(GROUPS) as Record<Group, string>;
+const groupOf = (d: DatasetDto, conns: Map<string, { name: string; kind: string }>): Group => {
+  const s = d.source;
+  if (s.type === 'rows') return 'rows';
+  if (s.type === 'connection') return 'database';
+  const [only, more] = s.inputs;
+  if (!only || more || only.kind === 'dataset') return 'combined';
+  if (only.kind === 'form') return 'form';
+  if (only.kind === 'connection') return isDatabaseKind(conns.get(only.ref)?.kind ?? '') ? 'database' : 'file';
+  return 'entity';
+};
 const LANG_LABEL = { python: 'Python', r: 'R', javascript: 'JavaScript' } as const;
 
 /** When the rows were last loaded: "2 days ago", and a click shows the date and time instead. */
@@ -112,7 +118,7 @@ function originOf(d: DatasetDto, conns: Map<string, { name: string; kind: string
       title: LANG_LABEL[s.language],
       detail: s.inputs.length ? `over ${s.inputs.map((i) => i.ref).join(', ')}` : 'Code',
     };
-  return { Icon: DATASET_ICON.rows, title: 'Rows', detail: 'Uploaded or written by a job' };
+  return { Icon: DATASET_ICON.rows, title: 'Rows', detail: 'Uploaded or written by an automation' };
 }
 
 const IconBtn = ({
@@ -179,7 +185,7 @@ export function DatasetsTab() {
   const categories: FilterCategory[] = [
     {
       id: 'type',
-      label: 'Type',
+      label: 'Source',
       icon: Layers,
       options: GROUPS.map(([value, label]) => ({ value, label })),
     },
@@ -197,7 +203,7 @@ export function DatasetsTab() {
     const t = filters.type ?? [];
     const u = filters.usage ?? [];
     return (
-      (!t.length || t.includes(groupOf(d))) &&
+      (!t.length || t.includes(groupOf(d, conns))) &&
       (!u.length || u.includes(usedBy.has(d.key) ? 'used' : 'unused'))
     );
   };
@@ -229,10 +235,10 @@ export function DatasetsTab() {
     <>
       <SectionHead
         title="Datasets"
-        description="Tables that dashboard widgets chart. Built from a database, form responses, a file or API, other datasets, or an imported file."
+        description="Tables for dashboard widgets, from databases, forms, files, APIs or other datasets."
         actions={
           can('manager') ? (
-            <Button size="sm" icon={Plus} onClick={() => setCreating(true)}>
+            <Button icon={Plus} onClick={() => setCreating(true)}>
               New dataset
             </Button>
           ) : undefined
@@ -286,13 +292,7 @@ export function DatasetsTab() {
                     .toLowerCase()
                     .includes(q.trim().toLowerCase()),
               );
-              const sections = [
-                ['Sources', shown.filter((d) => d.kind === 'physical' || d.kind === 'rows')],
-                [
-                  'Built from sources',
-                  shown.filter((d) => d.kind !== 'physical' && d.kind !== 'rows'),
-                ],
-              ] as const;
+              const sections = GROUPS.map(([g, label]) => [label, shown.filter((d) => groupOf(d, conns) === g)] as const);
               if (!shown.length)
                 return (
                   <p className="px-4 py-8 text-center text-sm text-zinc-500">No datasets match.</p>
@@ -326,9 +326,9 @@ export function DatasetsTab() {
                                 >
                                   {d.name}
                                 </button>
-                                <span className="border border-zinc-200 bg-zinc-50 px-1.5 text-[11px] text-zinc-600">
-                                  {o.title}
-                                </span>
+                                {d.source.type === 'script' && (
+                                  <span className="border border-zinc-200 bg-zinc-50 px-1.5 text-[11px] text-zinc-600">{o.title}</span>
+                                )}
                                 {reads.length > 0 && (
                                   <span className="truncate text-xs text-zinc-500">
                                     reads {reads.join(', ')}
@@ -449,7 +449,7 @@ export function DatasetsTab() {
           onClose={() => setCreating(false)}
         />
       )}
-      {editing && <DatasetDialog dataset={editing} onClose={() => setEditing(null)} />}
+      {editing && <DatasetDialog dataset={editing} onReplace={() => (setImporting(editing), setEditing(null))} onClose={() => setEditing(null)} />}
       {importing && (
         <ImportDialog
           dataset={importing === 'new' ? null : importing}
@@ -462,18 +462,11 @@ export function DatasetsTab() {
   );
 }
 
-type Origin = 'database' | 'form' | 'file' | 'dataset' | 'import';
-type Language = 'sql' | 'python' | 'r' | 'javascript';
-const LANGUAGES: { id: Language; label: string; text: string }[] = [
-  { id: 'sql', label: 'SQL', text: 'Select, join and group' },
-  { id: 'python', label: 'Python', text: 'pandas and numpy' },
-  { id: 'r', label: 'R', text: 'Base R data frames' },
-  { id: 'javascript', label: 'JavaScript', text: 'Plain JavaScript' },
-];
+type Origin = 'database' | 'form' | 'entity' | 'file' | 'dataset' | 'import';
 
 const kindOf = (k: string) => (KIND as Record<string, (typeof KIND)[keyof typeof KIND]>)[k];
 
-/** Making a dataset: where the data is, then (for forms, files and datasets) how to shape it. */
+/** Making a dataset: where the data is, then which one. It opens on its rows, named after what was picked. */
 function NewDatasetDialog({ onImport, onClose }: { onImport(): void; onClose(): void }) {
   const { tenantId, project, base } = useProject();
   const navigate = useNavigate();
@@ -481,250 +474,115 @@ function NewDatasetDialog({ onImport, onClose }: { onImport(): void; onClose(): 
     queryKey: ['sql-sources', tenantId, project.key],
     queryFn: () => api.localSources(tenantId, project.key),
   });
-  const [origin, setOrigin] = useState<Origin | null>(null);
-  const [pick, setPick] = useState('');
-  const [lang, setLang] = useState<Language>('sql');
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
   const existing = useQuery({ queryKey: ['datasets', tenantId, project.key], queryFn: () => api.datasets(tenantId, project.key) });
-  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-  // A dataset's name is unique in the project, by what it reads as and by the key made from it.
-  const taken = (existing.data ?? []).some((d) => d.key === slug.replace(/^(\d)/, 'd_$1') || d.name.trim().toLowerCase() === name.trim().toLowerCase());
-  const named = !!name.trim() && !!slug && !taken;
+  const [origin, setOrigin] = useState<Origin | null>(null);
+  const [find, setFind] = useState('');
   const src = sources.data;
-  const databases = (src?.connections ?? []).filter((c) => isDatabaseKind(c.kind));
-  const fileApis = (src?.connections ?? []).filter((c) => !isDatabaseKind(c.kind));
-  const choices: {
-    id: Origin;
-    icon: typeof Database;
-    title: string;
-    text: string;
-    count: number;
-    none: string;
-  }[] = [
-    {
-      id: 'database',
-      icon: Database,
-      title: 'Database',
-      text: 'A table or a query on one of your connections',
-      count: databases.length,
-      none: 'Add a database under Connections',
-    },
+  const columns = (n: number) => `${n} column${n === 1 ? '' : 's'}`;
+  const connections = (db: boolean) =>
+    (src?.connections ?? [])
+      .filter((c) => isDatabaseKind(c.kind) === db)
+      .map((c) => ({ key: c.key, name: c.name, text: kindOf(c.kind)?.label ?? c.kind, icon: kindOf(c.kind)?.icon }));
+  type Item = { key: string; name: string; text: string; icon?: ComponentType<{ className?: string }> };
+  const choices: { id: Origin; icon: typeof Database; title: string; text: string; items: Item[]; none: string }[] = [
     {
       id: 'form',
       icon: ClipboardList,
-      title: 'Form responses',
-      text: 'The submissions of a form in this project',
-      count: src?.forms.length ?? 0,
+      title: GROUP_LABEL.form,
+      text: 'The answers to a form',
+      items: (src?.forms ?? []).map((f) => ({ key: f.key, name: f.name, text: columns(f.columns.length) })),
       none: 'No forms yet',
     },
     {
-      id: 'file',
-      icon: Globe,
-      title: 'File or API',
-      text: 'A spreadsheet or API on a connection',
-      count: fileApis.length,
-      none: 'Add a file or API under Connections',
+      id: 'entity',
+      icon: MapPin,
+      title: GROUP_LABEL.entity,
+      text: 'The entities of one type',
+      items: (src?.entities ?? []).map((e) => ({ key: e.key, name: e.name, text: columns(e.columns.length) })),
+      none: 'No entity types yet',
     },
     {
       id: 'dataset',
       icon: Layers,
-      title: 'Other datasets',
-      text: 'Join or reshape datasets you already have',
-      count: src?.datasets.length ?? 0,
+      title: GROUP_LABEL.combined,
+      text: 'Start from a dataset, then filter it or join others',
+      items: (src?.datasets ?? []).map((d) => ({ key: d.key, name: d.name, text: columns(d.columns.length) })),
       none: 'No datasets yet',
     },
     {
-      id: 'import',
-      icon: Upload,
-      title: 'Import data',
-      text: 'Drop in a CSV or Excel file',
-      count: 1,
-      none: '',
+      id: 'database',
+      icon: Database,
+      title: GROUP_LABEL.database,
+      text: 'A table on one of your connections',
+      items: connections(true),
+      none: 'Add one under Connections',
     },
+    {
+      id: 'file',
+      icon: Globe,
+      title: GROUP_LABEL.file,
+      text: 'A hosted spreadsheet or an API',
+      items: connections(false),
+      none: 'Add one under Connections',
+    },
+    { id: 'import', icon: Upload, title: 'Import data', text: 'A CSV or Excel file from your computer', items: [], none: '' },
   ];
-  const options =
-    origin === 'database'
-      ? databases.map((c) => ({
-          value: c.key,
-          label: c.name,
-          description: `${kindOf(c.kind)?.label ?? c.kind} · SQL`,
-          icon: kindOf(c.kind)?.icon,
-        }))
-      : origin === 'form'
-        ? (src?.forms ?? []).map((f) => ({
-            value: f.key,
-            label: f.name,
-            description: `${f.columns.length - 5} questions`,
-          }))
-        : origin === 'file'
-          ? fileApis.map((c) => ({
-              value: c.key,
-              label: c.name,
-              description: kindOf(c.kind)?.label ?? c.kind,
-              icon: kindOf(c.kind)?.icon,
-            }))
-          : origin === 'dataset'
-            ? (src?.datasets ?? []).map((d) => ({
-                value: d.key,
-                label: d.name,
-                description: `${d.columns.length} columns`,
-              }))
-            : [];
-  const noun = {
-    database: 'connection',
-    form: 'form',
-    file: 'connection',
-    dataset: 'dataset',
-    import: '',
-  }[origin ?? 'import'];
-  const go = () => {
-    if (origin === 'import') return onImport();
-    const chosen = pick || options[0]?.value;
-    if (!origin || !chosen || !named) return;
-    const about = { name: name.trim(), ...(description.trim() ? { description: description.trim() } : {}) };
-    if (origin === 'database')
-      void navigate({ to: `${base}/datasets/new`, search: { type: 'connection', from: chosen, ...about } });
-    else {
-      const from = `${origin === 'file' ? 'source' : origin}:${chosen}`;
+  const chosen = choices.find((c) => c.id === origin);
+  /** The name of what it reads, numbered when a dataset has it already. It can be changed in the editor. */
+  const freeName = (from: string) => {
+    const slug = (v: string) => v.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').replace(/^(\d)/, 'd_$1');
+    const used = new Set((existing.data ?? []).flatMap((d) => [d.key, d.name.trim().toLowerCase()]));
+    let name = from;
+    for (let i = 2; used.has(name.toLowerCase()) || used.has(slug(name)); i++) name = `${from} ${i}`;
+    return name;
+  };
+  const go = (item: Item) => {
+    if (origin === 'database') void navigate({ to: `${base}/datasets/new`, search: { type: 'connection', from: item.key } });
+    else
       void navigate({
         to: `${base}/datasets/new`,
-        search: { type: 'local', from, ...(lang !== 'sql' ? { lang } : {}), ...about },
+        search: { type: 'local', from: `${origin === 'file' ? 'source' : origin}:${item.key}`, name: freeName(item.name) },
       });
-    }
     onClose();
   };
+  const row = (key: string, Icon: ComponentType<{ className?: string }>, title: string, text: string, onClick: () => void, off?: string) => (
+    <li key={key}>
+      <button
+        type="button"
+        disabled={!!off}
+        onClick={onClick}
+        className="group flex w-full items-center gap-3 bg-snow px-3 py-2.5 text-start hover:bg-accent-50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-600 disabled:cursor-not-allowed disabled:bg-zinc-50"
+      >
+        <Icon className={cx('size-5 shrink-0', off ? 'text-zinc-400' : 'text-accent-700')} />
+        <span className={cx('min-w-0 flex-1', off && 'opacity-60')}>
+          <span className="block truncate text-sm font-medium">{title}</span>
+          <span className="block truncate text-xs text-zinc-500">{text}</span>
+        </span>
+        {off ? <span className="shrink-0 text-xs text-zinc-500">{off}</span> : <ChevronRight className="size-4 shrink-0 text-zinc-400 group-hover:text-accent-700" />}
+      </button>
+    </li>
+  );
+  const items = (chosen?.items ?? []).filter((i) => i.name.toLowerCase().includes(find.trim().toLowerCase()));
   return (
-    <Dialog
-      open
-      wide
-      onClose={onClose}
-      title="New dataset"
-      description={
-        origin
-          ? {
-              database: 'Pick a connection. The query uses its SQL.',
-              form: 'Pick a form, then choose how to shape its answers.',
-              file: 'Pick a connection, then choose how to shape its rows.',
-              dataset: 'Start from one dataset. Add more in the editor.',
-              import: '',
-            }[origin]
-          : 'Where is the data?'
-      }
-      footer={origin && origin !== 'import' ? <Button onClick={go} disabled={!named}>Continue</Button> : undefined}
-    >
-      {!origin ? (
-        <div className="space-y-4">
-          {sources.isPending ? (
-            <Loading />
-          ) : (
-            [
-              ['Data you already have', ['form', 'dataset']],
-              ['Outside data', ['database', 'file']],
-              ['A file from your computer', ['import']],
-            ].map(([title, ids]) => {
-              // Every way in is listed; the ones this project cannot use yet are greyed out, with what to do about it.
-              const rows = choices.filter((c) => (ids as string[]).includes(c.id));
-              return rows.length ? (
-                <section key={title as string}>
-                  <h3 className="mb-1.5 text-[11px] font-medium uppercase tracking-widest text-zinc-500">
-                    {title as string}
-                  </h3>
-                  <ul className="divide-y divide-zinc-100 border border-zinc-200">
-                    {rows.map((c) => (
-                      <li key={c.id}>
-                        <button
-                          type="button"
-                          disabled={c.count === 0}
-                          onClick={() =>
-                            c.id === 'import'
-                              ? onImport()
-                              : (setOrigin(c.id), setPick(''), setLang('sql'))
-                          }
-                          className="group flex w-full items-center gap-3 bg-snow px-3 py-3 text-start hover:bg-accent-50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-600 disabled:cursor-not-allowed disabled:bg-zinc-50 disabled:hover:bg-zinc-50"
-                        >
-                          <span className={cx('grid size-10 shrink-0 place-items-center bg-accent-50 text-accent-700 group-hover:bg-snow', c.count === 0 && 'bg-zinc-100 text-zinc-400 group-hover:bg-zinc-100')}>
-                            <c.icon className="size-5" />
-                          </span>
-                          <span className={cx('min-w-0 flex-1', c.count === 0 && 'opacity-60')}>
-                            <span className="block text-sm font-semibold">{c.title}</span>
-                            <span className="block text-xs text-zinc-500">{c.text}</span>
-                          </span>
-                          <span className={cx('hidden shrink-0 text-xs sm:block', c.count === 0 ? 'text-zinc-500' : 'text-zinc-400')}>
-                            {c.count === 0 ? c.none : c.id === 'import' ? '' : `${c.count} available`}
-                          </span>
-                          {c.count > 0 && <ChevronRight className="size-4 shrink-0 text-zinc-400 group-hover:text-accent-700" />}
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              ) : null;
-            })
-          )}
-        </div>
-      ) : origin === 'import' ? null : (
-        <div className="space-y-4">
-          {(() => {
-            const c = choices.find((x) => x.id === origin)!;
-            return (
-              <div className="flex items-center gap-3 border border-zinc-200 bg-zinc-50 px-3 py-2.5">
-                <span className="grid size-9 shrink-0 place-items-center bg-accent-50 text-accent-700">
-                  <c.icon className="size-5" />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <b className="block text-sm font-medium">{c.title}</b>
-                  <span className="block truncate text-xs text-zinc-500">{c.text}</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setOrigin(null)}
-                  className="text-sm font-medium text-accent-700 hover:underline"
-                >
-                  Change
-                </button>
-              </div>
-            );
-          })()}
-          <Field label={noun[0]!.toUpperCase() + noun.slice(1)}>
-            <Listbox
-              value={pick || options[0]?.value || ''}
-              onChange={setPick}
-              label={noun}
-              options={options}
-            />
-          </Field>
-          <Field label="Name" intro="Unique within the project" error={taken ? 'Another dataset already has this name.' : undefined} required>
-            <Input value={name} maxLength={120} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && named && go()} />
-          </Field>
-          <Field label="Description" intro="What the rows are, for the people who build dashboards">
-            <Textarea value={description} maxLength={500} className="min-h-16" onChange={(e) => setDescription(e.target.value)} />
-          </Field>
-          {origin !== 'database' && (
-            <Field
-              label="Write it in"
-              intro="The data is available to the code as tables you can query"
-            >
-              <ChoiceCards<Language>
-                label="Language"
-                hideLabel
-                value={lang}
-                onChange={setLang}
-                options={
-                  Object.fromEntries(
-                    LANGUAGES.map((l) => [
-                      l.id,
-                      {
-                        label: l.label,
-                        text: l.text,
-                        icon: DATASET_ICON[l.id === 'sql' ? 'sql' : l.id],
-                      },
-                    ]),
-                  ) as never
-                }
-              />
-            </Field>
-          )}
+    <Dialog open wide onClose={onClose} title={chosen ? `New dataset from ${chosen.title === GROUP_LABEL.file ? 'a file or API' : { form: 'a form', entity: 'entities', dataset: 'a dataset', database: 'a database' }[chosen.id as string]}` : 'New dataset'} description={chosen ? undefined : 'Where is the data?'}>
+      {sources.isPending || existing.isPending ? (
+        <Loading />
+      ) : sources.error ? (
+        <ErrorNotice error={sources.error} />
+      ) : !chosen ? (
+        <ul className="divide-y divide-zinc-100 border border-zinc-200">
+          {choices.map((c) => row(c.id, c.icon, c.title, c.text, () => (c.id === 'import' ? onImport() : (setOrigin(c.id), setFind(''))), c.id !== 'import' && !c.items.length ? c.none : undefined))}
+        </ul>
+      ) : (
+        <div className="space-y-3">
+          <button type="button" onClick={() => setOrigin(null)} className="inline-flex items-center gap-1.5 text-xs font-medium text-accent-700 hover:underline">
+            <ArrowLeft className="size-3.5" /> Back
+          </button>
+          {chosen.items.length > 8 && <Input icon={Search} aria-label="Find" placeholder="Find" value={find} onChange={(e) => setFind(e.target.value)} autoFocus />}
+          <ul className="max-h-[55vh] divide-y divide-zinc-100 overflow-y-auto border border-zinc-200">
+            {items.map((i) => row(i.key, i.icon ?? chosen.icon, i.name, i.text, () => go(i)))}
+            {!items.length && <li className="px-3 py-2.5 text-sm text-zinc-500">Nothing matches.</li>}
+          </ul>
         </div>
       )}
     </Dialog>
@@ -850,10 +708,10 @@ function ImportDialog({
     (qc.getQueryData<DatasetDto[]>(['datasets', tenantId, project.key]) ?? []).map((d) => d.key),
   );
   const input = useRef<HTMLInputElement>(null);
-  const [step, setStep] = useState<'file' | 'details'>('file');
   const [over, setOver] = useState(false);
   const [file, setFile] = useState('');
   const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
   const [grid, setGrid] = useState<{ rows: ImportRow[]; notes: string[] } | null>(null);
   const [sheets, setSheets] = useState<{ sheet: string; data: unknown[][] }[]>([]);
   const [sheet, setSheet] = useState(0);
@@ -887,6 +745,7 @@ function ImportDialog({
           f.name
             .replace(/\.[^.]+$/, '')
             .replace(/[_-]+/g, ' ')
+            .replace(/\s+/g, ' ')
             .trim(),
         );
     } catch (e) {
@@ -909,6 +768,7 @@ function ImportDialog({
         await api.saveDataset(tenantId, project.key, {
           key,
           name: name.trim(),
+          description: description.trim(),
           source: { type: 'rows' },
           settings: { timeColumn: null, metrics: [], parameters: [] },
         });
@@ -934,230 +794,152 @@ function ImportDialog({
     text: 'text-zinc-500',
     empty: 'text-zinc-400',
   };
+  const pick = () => input.current?.click();
+  const drop = {
+    onDragOver: (e: DragEvent) => {
+      if (!e.dataTransfer.types.includes('Files')) return;
+      e.preventDefault();
+      setOver(true);
+    },
+    onDragLeave: () => setOver(false),
+    onDrop: (e: DragEvent) => {
+      e.preventDefault();
+      setOver(false);
+      void take(e.dataTransfer.files[0]);
+    },
+  };
   return (
     <Dialog
       open
       wide
       onClose={onClose}
       title={dataset ? `Import into ${dataset.name}` : 'Import data'}
-      description={
-        step === 'file'
-          ? 'Choose a CSV or Excel file and check what is in it.'
-          : 'Name it and load the rows.'
-      }
+      description="A CSV or Excel file from your computer, with column names in the first row."
       footer={
-        step === 'file' ? (
-          <Button onClick={() => setStep('details')} disabled={!ok}>
-            Continue
+        <>
+          {!dataset && onChange && (
+            <Button variant="secondary" icon={ArrowLeft} className="me-auto" onClick={onChange}>
+              Back
+            </Button>
+          )}
+          <Button onClick={() => run.mutate()} loading={run.isPending} disabled={!ok || (!dataset && !name.trim())}>
+            {ok ? `Import ${rows!.length.toLocaleString()} rows` : 'Import'}
           </Button>
-        ) : (
-          <Button
-            onClick={() => run.mutate()}
-            loading={run.isPending}
-            disabled={!ok || (!dataset && !name.trim())}
-          >
-            Import {rows?.length.toLocaleString()} rows
-          </Button>
-        )
+        </>
       }
     >
       <div className="space-y-4">
         <ErrorNotice error={run.error} />
-        {!dataset && onChange && step === 'file' && (
-          <div className="flex items-center gap-3 border border-zinc-200 bg-zinc-50 px-3 py-2.5">
-            <span className="grid size-9 shrink-0 place-items-center bg-accent-50 text-accent-700">
-              <Upload className="size-5" />
-            </span>
-            <span className="min-w-0 flex-1">
-              <b className="block text-sm font-medium">Import data</b>
-              <span className="block truncate text-xs text-zinc-500">
-                A CSV or Excel file from your computer
-              </span>
-            </span>
-            <button
-              type="button"
-              onClick={onChange}
-              className="text-sm font-medium text-accent-700 hover:underline"
-            >
-              Change
-            </button>
+        <input ref={input} type="file" hidden accept=".csv,.tsv,.txt,.xlsx" onChange={(e) => (void take(e.target.files?.[0]), (e.target.value = ''))} />
+        {!rows ? (
+          <button
+            type="button"
+            aria-label="Choose or drop a CSV or Excel file"
+            onClick={pick}
+            {...drop}
+            className={cx(
+              'flex w-full cursor-pointer flex-col items-center gap-2 border border-dashed px-4 py-16 text-center focus-visible:outline-2 focus-visible:outline-accent-600',
+              over ? 'border-accent-600 bg-accent-50' : 'border-zinc-300 bg-zinc-50 hover:border-accent-600 hover:bg-accent-50',
+            )}
+          >
+            <FileUp className="size-6 text-zinc-400" aria-hidden />
+            <span className="text-sm text-zinc-700">{over ? 'Drop the file' : 'Drop a file here, or click to choose one'}</span>
+            <span className="text-xs text-zinc-400">.csv, .tsv or .xlsx</span>
+          </button>
+        ) : (
+          // Once a file is in, it takes one line; another can still be dropped on it.
+          <div className="flex items-stretch gap-2">
+          <div {...drop} className={cx('flex min-w-0 flex-1 items-center gap-3 border px-3 py-2', over ? 'border-accent-600 bg-accent-50' : 'border-zinc-300')}>
+            <FileUp className="size-5 shrink-0 text-zinc-500" aria-hidden />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-medium">{file}</p>
+              <p className="text-xs text-zinc-500">
+                {rows.length.toLocaleString()} rows · {cols.length} columns
+              </p>
+            </div>
+          </div>
+          <Button className="h-auto shrink-0 self-stretch" variant="secondary" icon={RefreshCw} onClick={pick}>
+            Replace file
+          </Button>
           </div>
         )}
-        {step === 'file' ? (
-          <>
-            <div
-              role="button"
-              tabIndex={0}
-              aria-label="Choose or drop a CSV or Excel file"
-              onClick={() => input.current?.click()}
-              onKeyDown={(e) =>
-                (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), input.current?.click())
-              }
-              onDragOver={(e) => {
-                if (!e.dataTransfer.types.includes('Files')) return;
-                e.preventDefault();
-                setOver(true);
-              }}
-              onDragLeave={() => setOver(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setOver(false);
-                void take(e.dataTransfer.files[0]);
-              }}
-              className={cx(
-                'flex cursor-pointer flex-col items-center gap-1.5 border border-dashed px-4 py-8 text-center focus-visible:outline-2 focus-visible:outline-accent-600',
-                over
-                  ? 'border-accent-600 bg-accent-50'
-                  : 'border-zinc-300 bg-zinc-50 hover:border-accent-600 hover:bg-accent-50',
-              )}
-            >
-              <FileUp className="size-6 text-zinc-400" aria-hidden />
-              <p className="text-sm text-zinc-700">
-                {over ? 'Drop the file' : file || 'Drop a file here, or click to choose one'}
-              </p>
-              <p className="text-xs text-zinc-400">
-                {file && rows
-                  ? `${rows.length.toLocaleString()} rows · ${cols.length} columns. Drop another file to replace it`
-                  : '.csv, .tsv or .xlsx, with column names in the first row'}
-              </p>
-            </div>
-            <input
-              ref={input}
-              type="file"
-              hidden
-              accept=".csv,.tsv,.txt,.xlsx"
-              onChange={(e) => (void take(e.target.files?.[0]), (e.target.value = ''))}
+        {problem && <p className="text-xs text-red-700">{problem}</p>}
+        {!!rows && sheets.length > 1 && (
+          <Field label="Sheet" intro="The sheet to read">
+            <Listbox<string>
+              label="Sheet"
+              value={String(sheet)}
+              onChange={(v) => (setSheet(Number(v)), load(toRows(sheets[Number(v)]!.data)))}
+              options={sheets.map((x, i) => ({ value: String(i), label: x.sheet }))}
+              trigger={bigTrigger(Table2, sheets[sheet]?.sheet ?? '', `One of ${sheets.length} sheets in the file`)}
             />
-            {problem && <p className="text-xs text-red-700">{problem}</p>}
-            {sheets.length > 1 && (
-              <Field label="Sheet">
-                <Listbox<string>
-                  label="Sheet"
-                  value={String(sheet)}
-                  onChange={(v) => (setSheet(Number(v)), load(toRows(sheets[Number(v)]!.data)))}
-                  options={sheets.map((x, i) => ({ value: String(i), label: x.sheet }))}
-                />
-              </Field>
-            )}
-            {report && (
-              <>
-                {report.problems.map((m) => (
-                  <p
-                    key={m}
-                    className="flex items-start gap-2 border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
-                  >
-                    <AlertCircle className="mt-px size-3.5 shrink-0" /> {m}
-                  </p>
-                ))}
-                {report.notes.length > 0 && (
-                  <ul className="space-y-1 border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                    {report.notes.slice(0, 6).map((m) => (
-                      <li key={m} className="flex items-start gap-2">
-                        <TriangleAlert className="mt-px size-3.5 shrink-0" /> {m}
-                      </li>
+          </Field>
+        )}
+        {!!rows && !dataset && (
+          <Field label="Name" required intro="What people see">
+            <Input aria-label="Name" icon={Type} placeholder="e.g. District targets" value={name} onChange={(e) => setName(e.target.value)} />
+          </Field>
+        )}
+        {!!rows && !dataset && (
+          <Field label="Description" intro="What the rows are, for the people who build dashboards">
+            <Textarea aria-label="Description" placeholder="e.g. Credit balances for each patient, from both systems" value={description} maxLength={500} className="min-h-16" onChange={(e) => setDescription(e.target.value)} />
+          </Field>
+        )}
+        {!!rows && dataset && (
+          <Field label="Existing rows" intro="What happens to what is there now">
+            <ChoiceSelect<'replace' | 'append'>
+              label="Existing rows"
+              value={mode}
+              onChange={setMode}
+              options={{
+                replace: { label: 'Replace', text: `Remove the ${dataset.rowCount.toLocaleString()} rows there now`, icon: Trash2 },
+                append: { label: 'Append', text: 'Add to the rows already there', icon: Plus },
+              }}
+            />
+          </Field>
+        )}
+        {report?.problems.map((m) => (
+          <p key={m} className="flex items-start gap-2 border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+            <AlertCircle className="mt-px size-3.5 shrink-0" /> {m}
+          </p>
+        ))}
+        {!!report?.notes.length && (
+          <ul className="space-y-1 border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+            {report.notes.slice(0, 6).map((m) => (
+              <li key={m} className="flex items-start gap-2">
+                <TriangleAlert className="mt-px size-3.5 shrink-0" /> {m}
+              </li>
+            ))}
+            {report.notes.length > 6 && <li className="ps-5">and {report.notes.length - 6} more</li>}
+          </ul>
+        )}
+        {!!rows?.length && report && (
+          <div className="overflow-x-auto border border-zinc-200">
+            <table className="w-full text-xs">
+              <thead className="bg-zinc-50">
+                <tr>
+                  {cols.map((c) => (
+                    <th key={c} className="whitespace-nowrap px-2 py-1.5 text-start font-medium">
+                      {c}
+                      <span className={cx('block text-[11px] font-normal', TYPE_TONE[report.types[c]!])}>{report.types[c]}</span>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.slice(0, 5).map((r, i) => (
+                  <tr key={i} className="border-t border-zinc-100">
+                    {cols.map((c) => (
+                      <td key={c} className="whitespace-nowrap px-2 py-1">
+                        {r[c] === null ? <span className="text-zinc-400">empty</span> : String(r[c])}
+                      </td>
                     ))}
-                    {report.notes.length > 6 && (
-                      <li className="ps-5">and {report.notes.length - 6} more</li>
-                    )}
-                  </ul>
-                )}
-                {ok && report.notes.length === 0 && (
-                  <p className="flex items-center gap-2 text-xs text-emerald-700">
-                    <CheckCircle2 className="size-3.5" /> No problems found.
-                  </p>
-                )}
-                {rows && rows.length > 0 && (
-                  <div className="overflow-x-auto border border-zinc-200">
-                    <table className="w-full text-xs">
-                      <thead className="bg-zinc-50">
-                        <tr>
-                          {cols.map((c) => (
-                            <th
-                              key={c}
-                              className="whitespace-nowrap px-2 py-1.5 text-start font-medium"
-                            >
-                              {c}{' '}
-                              <span className={cx('font-normal', TYPE_TONE[report.types[c]!])}>
-                                {report.types[c]}
-                              </span>
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {rows.slice(0, 8).map((r, i) => (
-                          <tr key={i} className="border-t border-zinc-100">
-                            {cols.map((c) => (
-                              <td key={c} className="whitespace-nowrap px-2 py-1">
-                                {r[c] === null ? (
-                                  <span className="text-zinc-400">empty</span>
-                                ) : (
-                                  String(r[c])
-                                )}
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                    {rows.length > 8 && (
-                      <p className="border-t border-zinc-100 px-2 py-1.5 text-xs text-zinc-500">
-                        The first 8 of {rows.length.toLocaleString()} rows.
-                      </p>
-                    )}
-                  </div>
-                )}
-              </>
-            )}
-          </>
-        ) : (
-          <>
-            <div className="flex items-center gap-3 border border-zinc-200 bg-zinc-50 px-3 py-2.5">
-              <span className="grid size-9 shrink-0 place-items-center bg-accent-50 text-accent-700">
-                <FileUp className="size-5" />
-              </span>
-              <span className="min-w-0 flex-1">
-                <b className="block truncate text-sm font-medium">{file}</b>
-                <span className="block text-xs text-zinc-500">
-                  {rows?.length.toLocaleString()} rows · {cols.length} columns
-                </span>
-              </span>
-              <button
-                type="button"
-                onClick={() => setStep('file')}
-                className="text-sm font-medium text-accent-700 hover:underline"
-              >
-                Change file
-              </button>
-            </div>
-            {!dataset && (
-              <>
-                <Field label="Name" required intro="What people see, e.g. District targets">
-                  <Input
-                    icon={Type}
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    autoFocus
-                  />
-                </Field>
-              </>
-            )}
-            {dataset && (
-              <ChoiceCards<'replace' | 'append'>
-                label="Existing rows"
-                value={mode}
-                onChange={setMode}
-                options={{
-                  replace: {
-                    label: 'Replace',
-                    text: `Remove the ${dataset.rowCount.toLocaleString()} rows there now`,
-                    icon: Trash2,
-                  },
-                  append: { label: 'Append', text: 'Add to the rows already there', icon: Plus },
-                }}
-              />
-            )}
-          </>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {rows.length > 5 && <p className="border-t border-zinc-100 px-2 py-1.5 text-xs text-zinc-500">The first 5 of {rows.length.toLocaleString()} rows.</p>}
+          </div>
         )}
       </div>
     </Dialog>
@@ -1165,13 +947,14 @@ function ImportDialog({
 }
 
 /** The name, description and settings of an imported dataset. */
-function DatasetDialog({ dataset, onClose }: { dataset: DatasetDto; onClose(): void }) {
+function DatasetDialog({ dataset, onReplace, onClose }: { dataset: DatasetDto; onReplace(): void; onClose(): void }) {
   const { tenantId, project } = useProject();
   const qc = useQueryClient();
   const [f, setF] = useState({
     name: dataset.name,
     description: dataset.description,
     every: fromMinutes(dataset.freshnessMinutes),
+    date: dataset.settings.timeColumn,
   });
   const save = useMutation({
     mutationFn: () =>
@@ -1187,7 +970,7 @@ function DatasetDialog({ dataset, onClose }: { dataset: DatasetDto; onClose(): v
           source: dataset.source,
           settings: {
             ...dataset.settings,
-            metrics: [],
+            timeColumn: f.date,
           },
         },
         dataset.key,
@@ -1197,9 +980,12 @@ function DatasetDialog({ dataset, onClose }: { dataset: DatasetDto; onClose(): v
       onClose();
     },
   });
+  // Replacing the file opens the import window, so changes typed here would be lost.
+  const changed = f.name !== dataset.name || f.description !== dataset.description || f.date !== dataset.settings.timeColumn || toMinutes(f.every) !== dataset.freshnessMinutes;
   return (
     <Dialog
       open
+      wide
       onClose={onClose}
       title={`Edit ${dataset.name}`}
       footer={
@@ -1210,22 +996,39 @@ function DatasetDialog({ dataset, onClose }: { dataset: DatasetDto; onClose(): v
     >
       <div className="space-y-4">
         <ErrorNotice error={save.error} />
-        <Field label="Name" required intro="What people see, e.g. Weekly cases">
-          <Input
-            icon={Type}
-            value={f.name}
-            onChange={(e) => setF({ ...f, name: e.target.value })}
-            autoFocus
-          />
+        <div className="flex items-stretch gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-3 border border-zinc-300 px-3 py-2">
+          <FileUp className="size-5 shrink-0 text-zinc-500" aria-hidden />
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm font-medium">Uploaded data</p>
+            <p className="text-xs text-zinc-500">
+              {dataset.rowCount.toLocaleString()} rows · {dataset.columns.length} columns{changed ? ' · save your changes before replacing the file' : ''}
+            </p>
+          </div>
+        </div>
+        <Button className="h-auto shrink-0 self-stretch" variant="secondary" icon={RefreshCw} disabled={changed} onClick={onReplace}>
+          Replace file
+        </Button>
+        </div>
+        <Field label="Name" required intro="What people see">
+          <Input aria-label="Name" icon={Type} placeholder="e.g. District targets" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} autoFocus />
         </Field>
-        <Field label="Description" intro="What the rows are">
-          <Textarea
-            value={f.description}
-            onChange={(e) => setF({ ...f, description: e.target.value })}
-          />
+        <Field label="Description" intro="What the rows are, for the people who build dashboards">
+          <Textarea aria-label="Description" placeholder="e.g. Cases reported by each clinic, one row a week" value={f.description} maxLength={500} className="min-h-16" onChange={(e) => setF({ ...f, description: e.target.value })} />
         </Field>
+        {dataset.columns.length > 0 && (
+          <Field label="Date column" intro="Dashboard periods and charts over time use it">
+            <Listbox
+              searchable={dataset.columns.length > 8}
+              label="Date column"
+              value={f.date ?? ''}
+              onChange={(v) => setF({ ...f, date: v || null })}
+              options={[{ value: '', label: 'None' }, ...dataset.columns.map((c) => ({ value: c, label: c }))]}
+            />
+          </Field>
+        )}
         {!dataset.freshness.live && (
-          <Field label="Expected update every" intro="Optional: drives the freshness badge">
+          <Field label="Show as stale after" intro="Marks the dataset as old on dashboards. Empty for never">
             <DurationInput value={f.every} onChange={(every) => setF({ ...f, every })} />
           </Field>
         )}

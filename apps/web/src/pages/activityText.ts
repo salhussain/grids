@@ -29,7 +29,7 @@ export function describe(e: Pick<AuditEntryDto, 'action' | 'details'>): { what: 
     'dashboard.viewed': ['Viewed the dashboards'],
     'overlay.viewed': ['Viewed a map layer', str(d.overlay)],
     'entity.viewed': ['Opened a place or thing'],
-    'work.viewed': ['Opened a piece of work'],
+    'work.viewed': ['Opened a task'],
     'public.form_viewed': [`A visitor opened ${form ?? 'a form'}`, str(d.label) ?? (str(d.link) === 'invite' ? 'Through an invitation' : 'Through the shared link')],
     'public.project_viewed': ['A visitor opened the public project'],
     'public.map_viewed': ['A visitor opened the public map'],

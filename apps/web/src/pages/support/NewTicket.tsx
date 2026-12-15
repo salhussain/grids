@@ -1,10 +1,10 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
+import type { SupportTicketTemplate } from '@grids/schema';
 import { Button, Dialog, ErrorNotice, Listbox, cx, humanize, useToast } from '@grids/ui';
 import {
   Bug,
   CreditCard,
-  FileText,
   HelpCircle,
   Lightbulb,
   Loader2,
@@ -12,16 +12,25 @@ import {
   Shapes,
   Tag,
   UserRound,
-  X,
+  Boxes,
 } from 'lucide-react';
 import type { ComponentType } from 'react';
 import { useRef, useState } from 'react';
 import { api } from '../../api';
-import { useWorkspace } from '../../session';
+import { RichEditor, RichFilesProvider } from '@grids/viz';
+import { FileChips } from './FileChips';
+import { useFiles } from './Timeline';
+import { AddTemplate } from './DeskSettings';
+import { TemplatePicker } from './TemplatePicker';
+import { useCan, useMe, useWorkspace } from '../../session';
 import {
   Avatar,
   PRIORITY_LABEL,
   PriorityIcon,
+  TeamMark,
+  assigneeOptions,
+  ExpandToggle,
+  dueInDays,
   dotIcon,
   priorityIcon,
   useDesk,
@@ -40,7 +49,13 @@ const CATEGORY_ICON: Record<(typeof CATEGORIES)[number], ComponentType<{ classNa
 };
 
 /** A ticket raised by a member: to the organisation's own team first, which can pass it on to Grids. */
-export function NewTicket({ onClose }: { onClose(): void }) {
+export function NewTicket({
+  onClose,
+  initialBody = '',
+}: {
+  onClose(): void;
+  initialBody?: string;
+}) {
   const ws = useWorkspace();
   const qc = useQueryClient();
   const toast = useToast();
@@ -50,16 +65,23 @@ export function NewTicket({ onClose }: { onClose(): void }) {
     category: (typeof CATEGORIES)[number];
     priority: Priority;
     body: string;
-  }>({ subject: '', category: 'question', priority: 'normal', body: '' });
+  }>({ subject: '', category: 'question', priority: 'normal', body: initialBody });
   const desk = useDesk(ws.tenant.id);
   const handlers = useHandlers(ws.tenant.id);
   const [assignee, setAssignee] = useState('__none');
   const [labels, setLabels] = useState<string[]>([]);
+  const me = useMe();
+  const [team, setTeam] = useState('__none');
+  const manager = useCan()('support.manage');
+  const [tpl, setTpl] = useState<SupportTicketTemplate | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [files, setFiles] = useState<{ id: string; name: string }[]>([]);
   const [busy, setBusy] = useState(false);
   const [over, setOver] = useState(false);
   const [err, setErr] = useState<unknown>(null);
   const pick = useRef<HTMLInputElement>(null);
+  const richFiles = useFiles();
   const addFiles = async (picked: File[]) => {
     const list = picked.slice(0, 5 - files.length);
     if (!list.length) return;
@@ -84,10 +106,15 @@ export function NewTicket({ onClose }: { onClose(): void }) {
         attachments: files.map((f) => f.id),
       });
       // Who has it and its labels are set on the ticket once it exists.
-      if (assignee !== '__none' || labels.length)
+      const due = tpl?.dueInDays ?? null;
+      const extra = manager && (!!tpl?.stage || due !== null);
+      if (assignee !== '__none' || labels.length || team !== '__none' || extra)
         await api.updateOrgTicket(ws.tenant.id, made.id, {
           ...(assignee !== '__none' && { assigneeId: assignee }),
           ...(labels.length && { labels }),
+          ...(team !== '__none' && { team }),
+          ...(manager && tpl?.stage && { stage: tpl.stage }),
+          ...(manager && due !== null && { dueDate: dueInDays(due) }),
         });
       return made;
     },
@@ -101,9 +128,24 @@ export function NewTicket({ onClose }: { onClose(): void }) {
       });
     },
   });
+  const apply = (t: SupportTicketTemplate) => {
+    setTpl(t);
+    setV((cur) => ({
+      ...cur,
+      subject: t.subject || cur.subject,
+      body: t.body || cur.body,
+      priority: t.priority ?? cur.priority,
+      category: t.category ?? cur.category,
+    }));
+    if (manager) {
+      setTeam((cur) => t.team ?? cur);
+      setLabels((cur) => [...new Set([...cur, ...t.labels])].slice(0, 10));
+    }
+  };
   const chip =
     'inline-flex h-8 max-w-full items-center gap-2 border border-zinc-200 bg-snow px-2.5 text-sm text-zinc-700 hover:bg-zinc-50';
   const who = (handlers.data ?? []).find((h) => h.id === assignee);
+  const inTeam = desk.data?.teams.find((x) => x.key === team);
   const CatIcon = CATEGORY_ICON[v.category];
   const picked = labels.map((k) => desk.data?.labels.find((l) => l.key === k)).filter((l) => !!l);
   return (
@@ -112,6 +154,18 @@ export function NewTicket({ onClose }: { onClose(): void }) {
       wide
       onClose={onClose}
       title="New ticket"
+      expanded={expanded}
+      headerActions={
+        <>
+          <TemplatePicker
+            desk={desk.data}
+            value={tpl?.id ?? null}
+            onPick={apply}
+            onAdd={manager ? () => setAdding(true) : undefined}
+          />
+          <ExpandToggle expanded={expanded} onToggle={() => setExpanded(!expanded)} />
+        </>
+      }
       footer={
         <>
           <input
@@ -147,6 +201,7 @@ export function NewTicket({ onClose }: { onClose(): void }) {
       <div
         className={cx(
           'relative -m-1 space-y-4 p-1',
+          expanded && 'flex flex-1 flex-col',
           over && 'outline-2 -outline-offset-2 outline-accent-600 outline-dashed',
         )}
         onDragOver={(e) => (e.preventDefault(), setOver(true))}
@@ -167,34 +222,24 @@ export function NewTicket({ onClose }: { onClose(): void }) {
           onChange={(e) => setV({ ...v, subject: e.target.value })}
           className="block w-full bg-transparent text-xl font-semibold tracking-tight outline-none placeholder:text-zinc-300"
         />
-        <textarea
-          aria-label="Description"
-          placeholder="What happened, and what you expected. Include steps to reproduce, if any…"
-          rows={7}
-          value={v.body}
-          onChange={(e) => setV({ ...v, body: e.target.value })}
-          className="block w-full resize-none bg-transparent text-[15px] leading-relaxed outline-none placeholder:text-zinc-400"
-        />
-        {files.length > 0 && (
-          <ul className="flex flex-wrap gap-1.5">
-            {files.map((f) => (
-              <li
-                key={f.id}
-                className="flex items-center gap-1.5 bg-zinc-100 py-1 ps-2 pe-1 text-xs"
-              >
-                <FileText className="size-3.5 text-zinc-500" /> {f.name}
-                <button
-                  type="button"
-                  aria-label={`Remove ${f.name}`}
-                  onClick={() => setFiles(files.filter((x) => x.id !== f.id))}
-                  className="p-0.5 text-zinc-500 hover:text-ink"
-                >
-                  <X className="size-3" />
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
+        <RichFilesProvider value={richFiles}>
+          <RichEditor
+            bare
+            fill={expanded}
+            label="Description"
+            placeholder="What happened, and what you expected. Include steps to reproduce, if any…"
+            value={v.body}
+            onChange={(body) => setV((cur) => ({ ...cur, body }))}
+            minRows={6}
+            onAttach={() => pick.current?.click()}
+            onMedia={async (file) => {
+              const up = await api.uploadSupportFile(ws.tenant.id, file, file.name);
+              setFiles((cur) => [...cur, { id: up.id, name: up.name }]);
+              return { id: up.id, name: up.name };
+            }}
+          />
+        </RichFilesProvider>
+        <FileChips files={files} onRemove={(id) => setFiles(files.filter((x) => x.id !== id))} />
         <div className="flex flex-wrap items-center gap-2 border-t border-zinc-100 pt-4">
           <Listbox
             searchable
@@ -234,6 +279,34 @@ export function NewTicket({ onClose }: { onClose(): void }) {
               icon: priorityIcon(p),
             }))}
           />
+          {manager && !!desk.data?.teams.length && (
+            <Listbox
+              searchable
+              label="Team"
+              value={team}
+              onChange={setTeam}
+              trigger={{
+                className: chip,
+                children: inTeam ? (
+                  <>
+                    <TeamMark color={inTeam.color} /> {inTeam.label}
+                  </>
+                ) : (
+                  <>
+                    <Boxes className="size-4 text-zinc-500" /> Team
+                  </>
+                ),
+              }}
+              options={[
+                { value: '__none', label: 'No team', icon: Boxes },
+                ...desk.data.teams.map((x) => ({
+                  value: x.key,
+                  label: x.label,
+                  icon: dotIcon(x.color),
+                })),
+              ]}
+            />
+          )}
           <Listbox
             searchable
             label="Assign to"
@@ -251,10 +324,9 @@ export function NewTicket({ onClose }: { onClose(): void }) {
                 </>
               ),
             }}
-            options={[
-              { value: '__none', label: 'Unassigned', icon: UserRound },
-              ...(handlers.data ?? []).map((h) => ({ value: h.id, label: h.name })),
-            ]}
+            dense
+            searchPlaceholder="Assign to…"
+            options={assigneeOptions(handlers.data ?? [], { me: me.id, team: inTeam })}
           />
           <Listbox
             searchable
@@ -292,6 +364,9 @@ export function NewTicket({ onClose }: { onClose(): void }) {
         </div>
         <ErrorNotice error={create.error ?? err} />
       </div>
+      {adding && (
+        <AddTemplate tenantId={ws.tenant.id} onAdded={apply} onClose={() => setAdding(false)} />
+      )}
     </Dialog>
   );
 }

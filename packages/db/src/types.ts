@@ -246,6 +246,30 @@ export interface PlatformDB {
     stage: string | null;
     /** Keys of the organisation's own labels. */
     labels: Generated<string[]>;
+    /** Key of the organisation's team it is with. */
+    team: string | null;
+    /** A calendar day, as YYYY-MM-DD. */
+    due_date: string | null;
+  };
+  support_ticket_url: {
+    id: string;
+    tenant_id: string;
+    ticket_id: string;
+    url: string;
+    title: string | null;
+    created_by: string | null;
+    created_at: Generated<Date>;
+  };
+  support_subscription: {
+    user_id: string;
+    ticket_id: string;
+    created_at: Generated<Date>;
+  };
+  support_reminder: {
+    user_id: string;
+    ticket_id: string;
+    remind_at: Date;
+    created_at: Generated<Date>;
   };
   support_favorite: {
     user_id: string;
@@ -265,7 +289,7 @@ export interface PlatformDB {
   support_ticket_link: {
     id: string;
     tenant_id: string;
-    kind: 'parent' | 'blocks' | 'related';
+    kind: 'parent' | 'blocks' | 'related' | 'duplicate';
     source_id: string;
     target_id: string;
     created_by: string | null;
@@ -308,6 +332,13 @@ export interface PlatformDB {
     edits: JsonDefault<unknown[]>;
     resolved_at: Date | null;
     resolved_by: string | null;
+    /** Emoji to the people who reacted with it. */
+    reactions: JsonDefault<Record<string, string[]>>;
+    created_at: CreatedAt;
+  };
+  support_thread_subscription: {
+    user_id: string;
+    message_id: string;
     created_at: CreatedAt;
   };
   email_log: {
@@ -454,6 +485,8 @@ export interface CellDB {
     plural: string;
     icon: Generated<string>;
     color: Generated<string>;
+    /** No colour of its own: `color` is kept equal to the project's. */
+    color_follows: Generated<boolean>;
     geometry: Generated<'none' | 'point' | 'polygon' | 'line'>;
     /** How places of this type are drawn on maps: { style, rotateBy }. */
     marker: JsonDefault<{ style: 'dot' | 'pin' | 'icon'; rotateBy: string | null }>;
@@ -765,9 +798,11 @@ export interface CellDB {
     icon: Generated<string>;
     color: Generated<string>;
     prefix: Generated<string>;
-    states: Json<{ key: string; label: string; kind: 'open' | 'active' | 'done' }[]>;
+    states: Json<{ key: string; label: string; kind: 'open' | 'active' | 'done'; icon?: string; color?: string }[]>;
     sla: JsonDefault<{ respondHours?: Partial<Record<string, number>>; resolveHours?: Partial<Record<string, number>> }>;
     next_number: Generated<number>;
+    /** The type every project starts with; it cannot be deleted. */
+    built_in: Generated<boolean>;
     created_at: Generated<Date>;
   };
   work_item: {
@@ -785,6 +820,15 @@ export interface CellDB {
     requester_name: string | null;
     entity_id: string | null;
     submission_id: string | null;
+    /** The form this task asks for; null: its type's. */
+    form_id: string | null;
+    /** What was sent when its form was filled in. */
+    result_submission_id: string | null;
+    /** Finishing it adds the next one, this much later. */
+    repeat_every: number | null;
+    repeat_unit: 'day' | 'week' | 'month' | 'year' | null;
+    /** The last day a round may fall on (YYYY-MM-DD). */
+    repeat_until: string | null;
     due_at: Date | null;
     respond_by: Date | null;
     resolve_by: Date | null;
@@ -804,6 +848,34 @@ export interface CellDB {
     body: Generated<string>;
     internal: Generated<boolean>;
     data: JsonDefault<Record<string, unknown>>;
+    /** An answer under another comment. */
+    parent_id: string | null;
+    attachments: JsonDefault<{ id: string; name: string; contentType: string; size: number }[]>;
+    /** Emoji to the people who reacted with it. */
+    reactions: JsonDefault<Record<string, string[]>>;
+    edited_at: Date | null;
+    created_at: Generated<Date>;
+  };
+
+  work_link: {
+    id: string;
+    tenant_id: string;
+    /** To be done first. */
+    blocker_id: string;
+    blocked_id: string;
+    created_by: string | null;
+    created_at: Generated<Date>;
+  };
+
+  work_file: {
+    id: string;
+    tenant_id: string;
+    item_id: string | null;
+    created_by: string | null;
+    name: string;
+    content_type: string;
+    size: number;
+    content: Buffer;
     created_at: Generated<Date>;
   };
 
@@ -824,6 +896,10 @@ export interface CellDB {
     meter_attribute: string | null;
     meter_every: number | null;
     lead_days: Generated<number>;
+    /** No round falls due after this day (YYYY-MM-DD). */
+    ends_on: string | null;
+    /** The form each task asks for; null: its type's. */
+    form_id: string | null;
     active: Generated<boolean>;
     created_at: Generated<Date>;
   };

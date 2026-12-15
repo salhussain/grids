@@ -44,11 +44,11 @@ test('organisation admin runs their workspace', async ({ browser }) => {
   // Branding: colour, name, sidebar; theme applies to the whole app
   await nav.getByRole('link', { name: 'Branding' }).click();
   await page.getByLabel('Workspace name').fill('Atoll Data');
-  await page.getByRole('button', { name: 'Use #198038' }).click();
-  await page.getByRole('radio', { name: 'Brand colour' }).click();
   await page.getByLabel('Welcome message').fill('Kia ora! Data for every atoll.');
+  await page.getByLabel('Hex colour').fill('#198038');
+  await page.getByRole('radio', { name: 'Brand colour' }).click();
   if (shots) await page.screenshot({ path: `${shots}/m2-02-branding.png`, fullPage: true });
-  await page.getByRole('button', { name: 'Save branding' }).click();
+  await page.getByRole('button', { name: 'Save changes' }).click();
   await expect(page.getByText('Branding saved')).toBeVisible();
   await expect
     .poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue('--brand-600')))

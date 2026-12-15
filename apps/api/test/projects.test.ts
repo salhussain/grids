@@ -146,6 +146,18 @@ describe('projects and the data model', () => {
     ).toMatchObject({ marker: 'icon', rotation: 12.5 });
   });
 
+  it('gives a type with no colour the project’s, and keeps following it', async () => {
+    const p = api(admin);
+    const type = (list: { key: string; color: string; followsProject?: boolean }[]) => list.find((t) => t.key === 'pump')!;
+    const made = await p.post('/water-points/types', { key: 'pump', name: 'Pump', plural: 'Pumps', color: null });
+    expect(type(made.body).followsProject).toBe(true);
+    await p.patch('/water-points', { color: '#123456' });
+    expect(type((await p.get('/water-points/types')).body).color).toBe('#123456');
+    await p.put('/water-points/types/pump', { key: 'pump', name: 'Pump', plural: 'Pumps', color: '#abcdef' });
+    await p.patch('/water-points', { color: '#654321' });
+    expect(type((await p.get('/water-points/types')).body)).toMatchObject({ color: '#abcdef', followsProject: false });
+  });
+
   it('imports rows idempotently and records observations', async () => {
     const p = api(admin);
     const rows = [

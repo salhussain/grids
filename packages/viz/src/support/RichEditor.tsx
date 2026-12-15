@@ -12,9 +12,11 @@ import { cx } from '@grids/ui';
 import container from 'markdown-it-container';
 import {
   Bold,
+  ChevronDown,
   ChevronRight,
   ChevronsUpDown,
   Code,
+  Ellipsis,
   Heading1,
   Heading2,
   Heading3,
@@ -27,12 +29,13 @@ import {
   ListOrdered,
   Minus,
   Paperclip,
+  Pilcrow,
   Quote,
   SquareCode,
   Strikethrough,
 } from 'lucide-react';
 import { Markdown } from 'tiptap-markdown';
-import { useContext, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { HIGHLIGHT_CSS, lowlight } from './highlight';
 import { FilesCtx } from './markdown';
 
@@ -326,6 +329,126 @@ const STYLE = `
 .grids-rich .ProseMirror-selectednode{outline:2px solid var(--color-accent-500,#2f8f80)}
 `;
 
+/** The formatting bar that floats over selected words, as Linear's does: nothing is in the way until something is selected. */
+function SelectionBar({ editor, onLink }: { editor: Editor; onLink(): void }) {
+  const [, redraw] = useState(0);
+  const [menu, setMenu] = useState<'text' | 'list' | 'more' | null>(null);
+  useEffect(() => {
+    const again = () => redraw((n) => n + 1);
+    editor.on('transaction', again);
+    editor.on('focus', again);
+    editor.on('blur', again);
+    window.addEventListener('scroll', again, true);
+    window.addEventListener('resize', again);
+    return () => {
+      editor.off('transaction', again);
+      editor.off('focus', again);
+      editor.off('blur', again);
+      window.removeEventListener('scroll', again, true);
+      window.removeEventListener('resize', again);
+    };
+  }, [editor]);
+  const { from, to, empty } = editor.state.selection;
+  useEffect(() => setMenu(null), [from, to]);
+  if (empty || !editor.isFocused || editor.isActive('image')) return null;
+
+  const start = editor.view.coordsAtPos(from);
+  const end = editor.view.coordsAtPos(to);
+  const width = 300;
+  const middle = end.top === start.top ? (start.left + end.right) / 2 : start.left;
+  // Above the selection, or below it at the very top of the window.
+  const under = start.top < 56;
+  const left = Math.max(8, Math.min(middle - width / 2, window.innerWidth - width - 8));
+  const run = () => editor.chain().focus();
+  const button = (title: string, on: boolean, fn: () => void, children: ReactNode) => (
+    <button
+      key={title}
+      type="button"
+      title={title}
+      aria-label={title}
+      aria-pressed={on}
+      // Keeps the words selected while the button is pressed.
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={fn}
+      className={cx(
+        'flex h-7 min-w-7 items-center justify-center gap-0.5 rounded-md px-1 text-zinc-600 hover:bg-zinc-100 hover:text-ink',
+        on && 'bg-zinc-100 text-ink',
+      )}
+    >
+      {children}
+    </button>
+  );
+  const toggle = (id: 'text' | 'list' | 'more', title: string, face: ReactNode) =>
+    button(
+      title,
+      menu === id,
+      () => setMenu(menu === id ? null : id),
+      <>
+        {face}
+        <ChevronDown className="size-3 text-zinc-400" />
+      </>,
+    );
+  const icon = (Icon: ComponentType<{ className?: string }>) => <Icon className="size-4" />;
+  const choices: Record<'text' | 'list' | 'more', [string, ComponentType<{ className?: string }>, boolean, () => void][]> = {
+    text: [
+      ['Text', Pilcrow, editor.isActive('paragraph'), () => run().setParagraph().run()],
+      ['Heading 1', Heading1, editor.isActive('heading', { level: 1 }), () => run().toggleHeading({ level: 1 }).run()],
+      ['Heading 2', Heading2, editor.isActive('heading', { level: 2 }), () => run().toggleHeading({ level: 2 }).run()],
+      ['Heading 3', Heading3, editor.isActive('heading', { level: 3 }), () => run().toggleHeading({ level: 3 }).run()],
+    ],
+    list: [
+      ['Bulleted list', List, editor.isActive('bulletList'), () => run().toggleBulletList().run()],
+      ['Numbered list', ListOrdered, editor.isActive('orderedList'), () => run().toggleOrderedList().run()],
+      ['Checklist', ListChecks, editor.isActive('taskList'), () => run().toggleTaskList().run()],
+    ],
+    more: [
+      ['Quote', Quote, editor.isActive('blockquote'), () => run().toggleBlockquote().run()],
+      ['Code block', SquareCode, editor.isActive('codeBlock'), () => run().toggleCodeBlock().run()],
+    ],
+  };
+  return (
+    <div
+      role="toolbar"
+      aria-label="Formatting"
+      style={{ position: 'fixed', left, ...(under ? { top: end.bottom + 8 } : { bottom: window.innerHeight - start.top + 8 }) }}
+      className="z-50 flex items-center gap-0.5 rounded-lg border border-zinc-200 bg-snow p-1 shadow-xl"
+    >
+      {toggle('text', 'Text style', <span className="text-[13px] font-medium">Aa</span>)}
+      {toggle('list', 'Lists', icon(List))}
+      <span className="mx-0.5 h-4 w-px bg-zinc-200" aria-hidden />
+      {button('Bold (⌘B)', editor.isActive('bold'), () => run().toggleBold().run(), icon(Bold))}
+      {button('Italic (⌘I)', editor.isActive('italic'), () => run().toggleItalic().run(), icon(Italic))}
+      {button('Strikethrough', editor.isActive('strike'), () => run().toggleStrike().run(), icon(Strikethrough))}
+      {button('Code', editor.isActive('code'), () => run().toggleCode().run(), icon(Code))}
+      {button('Link', editor.isActive('link'), onLink, icon(Link2))}
+      {toggle('more', 'More', icon(Ellipsis))}
+      {menu && (
+        <div
+          role="menu"
+          className={cx(
+            'absolute w-44 rounded-lg border border-zinc-200 bg-snow p-1 shadow-xl',
+            under ? 'top-full mt-1' : 'bottom-full mb-1',
+            menu === 'more' ? 'end-0' : 'start-0',
+          )}
+        >
+          {choices[menu].map(([label, Icon, on, fn]) => (
+            <button
+              key={label}
+              type="button"
+              role="menuitem"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => (fn(), setMenu(null))}
+              className={cx('flex w-full items-center gap-2 rounded-md px-2 py-1 text-start text-[13px] hover:bg-zinc-100', on && 'bg-zinc-100 font-medium')}
+            >
+              <Icon className="size-3.5 text-zinc-500" /> {label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
  * A text box for conversations that shows the formatting as you write it: headings, lists, checklists, code, callouts,
  * collapsible sections and pictures, with a `/` menu to add them. What it hands back is still Markdown, so the page
@@ -342,6 +465,8 @@ export function RichEditor({
   onMedia,
   tone = 'plain',
   autoFocus,
+  bare,
+  fill,
 }: {
   value: string;
   onChange(v: string): void;
@@ -356,6 +481,10 @@ export function RichEditor({
   onMedia?(file: File): Promise<{ id: string; name: string }>;
   tone?: 'plain' | 'note';
   autoFocus?: boolean;
+  /** Flush with what is around it (no side padding or divider), for a form such as a new ticket. */
+  bare?: boolean;
+  /** Stretches to the height of a flex column. */
+  fill?: boolean;
 }) {
   const media = useRef<HTMLInputElement>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
@@ -400,7 +529,7 @@ export function RichEditor({
     content: value,
     autofocus: autoFocus ? 'end' : false,
     editorProps: {
-      attributes: { class: 'grids-rich px-4 py-3', 'aria-label': label, role: 'textbox', 'aria-multiline': 'true' },
+      attributes: { class: bare ? 'grids-rich py-2 text-sm outline-none' : 'grids-rich px-4 py-3', 'aria-label': label, role: 'textbox', 'aria-multiline': 'true' },
       handleKeyDown: (_v, e) => {
         const mod = e.metaKey || e.ctrlKey;
         if (mod && e.key === 'Enter') return (e.preventDefault(), live.current.onSubmit?.(), true);
@@ -441,29 +570,36 @@ export function RichEditor({
     </button>
   );
   const sep = <span className="mx-0.5 h-4 w-px bg-black/10" aria-hidden />;
-  const c = editor?.chain().focus();
+  // Made when a button is pressed, never while drawing: asking tiptap for `focus()` moves the cursor to the editor
+  // (and scrolls the page to it) there and then.
+  const c = () => editor?.chain().focus();
   return (
-    <div className={cx('relative', tone === 'note' ? 'bg-accent-50' : 'bg-snow')}>
+    <div
+      className={cx('relative', tone === 'note' ? 'bg-accent-50' : 'bg-snow', fill && 'flex flex-1 flex-col')}
+    >
       <style>{STYLE + HIGHLIGHT_CSS}</style>
+      {bare && editor && <SelectionBar editor={editor} onLink={link} />}
+      {!bare && (
       <div className="flex flex-wrap items-center gap-0.5 border-b border-black/5 px-2 py-1">
-        {tool('Bold (⌘B)', Bold, () => c?.toggleBold().run(), editor?.isActive('bold'))}
-        {tool('Italic (⌘I)', Italic, () => c?.toggleItalic().run(), editor?.isActive('italic'))}
-        {tool('Strikethrough', Strikethrough, () => c?.toggleStrike().run(), editor?.isActive('strike'))}
-        {tool('Code', Code, () => c?.toggleCode().run(), editor?.isActive('code'))}
+        {tool('Bold (⌘B)', Bold, () => c()?.toggleBold().run(), editor?.isActive('bold'))}
+        {tool('Italic (⌘I)', Italic, () => c()?.toggleItalic().run(), editor?.isActive('italic'))}
+        {tool('Strikethrough', Strikethrough, () => c()?.toggleStrike().run(), editor?.isActive('strike'))}
+        {tool('Code', Code, () => c()?.toggleCode().run(), editor?.isActive('code'))}
         {tool('Link (⌘K)', Link2, link, editor?.isActive('link'))}
         {sep}
-        {tool('Heading', Heading2, () => c?.toggleHeading({ level: 2 }).run(), editor?.isActive('heading'))}
-        {tool('Bulleted list', List, () => c?.toggleBulletList().run(), editor?.isActive('bulletList'))}
-        {tool('Numbered list', ListOrdered, () => c?.toggleOrderedList().run(), editor?.isActive('orderedList'))}
-        {tool('Checklist', ListChecks, () => c?.toggleTaskList().run(), editor?.isActive('taskList'))}
-        {tool('Quote', Quote, () => c?.toggleBlockquote().run(), editor?.isActive('blockquote'))}
-        {tool('Code block', SquareCode, () => c?.toggleCodeBlock().run(), editor?.isActive('codeBlock'))}
+        {tool('Heading', Heading2, () => c()?.toggleHeading({ level: 2 }).run(), editor?.isActive('heading'))}
+        {tool('Bulleted list', List, () => c()?.toggleBulletList().run(), editor?.isActive('bulletList'))}
+        {tool('Numbered list', ListOrdered, () => c()?.toggleOrderedList().run(), editor?.isActive('orderedList'))}
+        {tool('Checklist', ListChecks, () => c()?.toggleTaskList().run(), editor?.isActive('taskList'))}
+        {tool('Quote', Quote, () => c()?.toggleBlockquote().run(), editor?.isActive('blockquote'))}
+        {tool('Code block', SquareCode, () => c()?.toggleCodeBlock().run(), editor?.isActive('codeBlock'))}
         {onMedia && tool('Insert a picture', ImageIcon, () => media.current?.click())}
         <span className="ms-auto hidden text-[11px] text-zinc-400 sm:inline">
           Type <kbd className="border border-zinc-300 px-1">/</kbd> for commands
         </span>
       </div>
-      <div style={{ minHeight: `${minRows * 1.4}rem` }} onClick={(e) => e.target === e.currentTarget && editor?.commands.focus('end')}>
+      )}
+      <div className={cx(fill && 'flex-1')} style={{ minHeight: `${minRows * 1.4}rem` }} onClick={(e) => e.target === e.currentTarget && editor?.commands.focus('end')}>
         <EditorContent editor={editor} />
       </div>
       <input

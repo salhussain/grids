@@ -41,6 +41,8 @@ export const TicketSummary = z.object({
   sourceProject: z.string().nullable().default(null),
   /** The phone number the person gave, when the help desk asks for one. */
   requesterPhone: z.string().nullable().default(null),
+  /** Key of the organisation's team it is with. */
+  team: z.string().nullable().default(null),
   /** Keys of the organisation's labels on it. */
   labels: z.array(z.string()).default([]),
   /** The start of what the ticket is about, as plain text (for the board). */
@@ -51,6 +53,8 @@ export const TicketSummary = z.object({
   subTotal: z.number().int().default(0),
   subDone: z.number().int().default(0),
   blockedBy: z.number().int().default(0),
+  /** When it should be done by, as YYYY-MM-DD. */
+  dueDate: z.string().nullable().default(null),
 });
 export type TicketSummary = z.infer<typeof TicketSummary>;
 
@@ -70,6 +74,9 @@ export const TicketMessage = z.object({
   /** A thread is settled: when, and by whom. */
   resolvedAt: z.string().nullable().default(null),
   resolvedBy: z.string().nullable().default(null),
+  reactions: z.array(z.object({ emoji: z.string(), names: z.array(z.string()), mine: z.boolean() })).default([]),
+  /** You asked to hear about replies under this comment. */
+  following: z.boolean().default(false),
   createdAt: z.string(),
 });
 export type TicketMessage = z.infer<typeof TicketMessage>;
@@ -103,6 +110,9 @@ export const LinkedTicket = z.object({
   subject: z.string(),
   priority: TicketPriority,
   stage: z.object({ key: z.string(), label: z.string(), kind: z.enum(['open', 'active', 'done']) }).nullable().default(null),
+  /** Who has it, and when it is due (YYYY-MM-DD). */
+  assignee: z.string().nullable().default(null),
+  dueDate: z.string().nullable().default(null),
 });
 export type LinkedTicket = z.infer<typeof LinkedTicket>;
 /** How a ticket relates to others, from its own side. */
@@ -112,15 +122,41 @@ export const TicketLinks = z.object({
   related: z.array(LinkedTicket).default([]),
   blocks: z.array(LinkedTicket).default([]),
   blockedBy: z.array(LinkedTicket).default([]),
+  /** The ticket this one repeats, and the tickets that repeat this one. */
+  duplicateOf: LinkedTicket.nullable().default(null),
+  duplicates: z.array(LinkedTicket).default([]),
 });
 export type TicketLinks = z.infer<typeof TicketLinks>;
-export const TicketLinkKind = z.enum(['parent', 'sub', 'related', 'blocks', 'blocked_by']);
+export const TicketLinkKind = z.enum(['parent', 'sub', 'related', 'blocks', 'blocked_by', 'duplicate_of', 'duplicate']);
 export type TicketLinkKind = z.infer<typeof TicketLinkKind>;
-/** `kind` is what the other ticket is to this one: its parent, a sub-issue, related, something it blocks, or something blocking it. */
+/** `kind` is what the other ticket is to this one: its parent, a sub-issue, related, something it blocks, something blocking it, the ticket it repeats (`duplicate_of`) or one repeating it (`duplicate`). */
 export const TicketLinkInput = z.object({ kind: TicketLinkKind, ticketId: z.string().uuid() });
 export type TicketLinkInput = z.infer<typeof TicketLinkInput>;
 
-export const TicketDetail = TicketSummary.extend({ /** What the person is typing in the chat right now. */ visitorTyping: z.object({ name: z.string(), text: z.string() }).nullable().default(null), messages: z.array(TicketMessage), links: TicketLinks.default({ parent: null, subs: [], related: [], blocks: [], blockedBy: [] }) });
+/** A link to something outside the help desk: a document, a spreadsheet, a pull request. */
+export const TicketUrl = z.object({ id: z.string(), url: z.string(), title: z.string().nullable(), createdAt: z.string() });
+export type TicketUrl = z.infer<typeof TicketUrl>;
+export const TicketUrlInput = z.object({
+  url: z.url().max(2000).regex(/^https?:\/\//, 'Use a web address starting with http:// or https://'),
+  title: z.string().trim().max(200).optional(),
+});
+export type TicketUrlInput = z.infer<typeof TicketUrlInput>;
+
+export const TicketDetail = TicketSummary.extend({
+  /** What the person is typing in the chat right now. */
+  visitorTyping: z.object({ name: z.string(), text: z.string() }).nullable().default(null),
+  messages: z.array(TicketMessage),
+  links: TicketLinks.default({ parent: null, subs: [], related: [], blocks: [], blockedBy: [], duplicateOf: null, duplicates: [] }),
+  urls: z.array(TicketUrl).default([]),
+  /** Whether the caller hears about changes to it. */
+  subscribed: z.boolean().default(false),
+  /** Whether the caller works this ticket: a support manager, its assignee, or in its team. They see the team's notes. */
+  onTeam: z.boolean().default(false),
+  /** Everyone who does (the team sees who). */
+  subscribers: z.array(z.object({ id: z.string(), name: z.string() })).default([]),
+  /** When the caller's reminder for it is due. */
+  remindAt: z.string().nullable().default(null),
+});
 export type TicketDetail = z.infer<typeof TicketDetail>;
 
 export const CreateTicketInput = z.object({
@@ -149,7 +185,7 @@ export const ReplyInput = z.object({
   internal: z.boolean().default(false),
   /** Files uploaded for the reply. */
   attachments: z.array(z.uuid()).max(5).default([]),
-  /** Answers a team note in its thread. */
+  /** Answers a comment in its thread; the answer is seen by whoever sees the comment. */
   parentId: z.uuid().optional(),
 });
 export type ReplyInput = z.input<typeof ReplyInput>;
@@ -168,6 +204,9 @@ export const OrgTicketUpdate = z.object({
   priority: TicketPriority.optional(),
   assigneeId: z.uuid().nullable().optional(),
   labels: z.array(z.string().max(63)).max(10).optional(),
+  team: z.string().max(63).nullable().optional(),
+  category: TicketCategory.optional(),
+  dueDate: z.iso.date().nullable().optional(),
 });
 export type OrgTicketUpdate = z.infer<typeof OrgTicketUpdate>;
 
@@ -180,6 +219,8 @@ export const TicketListQuery = PageQuery.extend({
   /** `me`, `none` (unassigned) or a person's id; several separated by commas. */
   assignee: z.string().max(400).regex(/^(me|none|[0-9a-f-]{36})(,(me|none|[0-9a-f-]{36}))*$/).optional(),
   label: z.string().max(400).optional(),
+  /** Team keys, or `none` (no team); several separated by commas. */
+  team: z.string().max(400).optional(),
   stage: z.string().max(400).optional(),
   channel: z.enum(['member', 'help']).optional(),
   /** Only tickets nobody has touched yet: still open, with just the first message and nothing done to them. */
@@ -196,6 +237,18 @@ export type StaffDto = z.infer<typeof StaffDto>;
 /** Changing the words of a message the person wrote; the earlier wording is kept. */
 export const EditMessageInput = z.object({ body: z.string().trim().min(1).max(20000) });
 export type EditMessageInput = z.infer<typeof EditMessageInput>;
-/** Settling a thread of team notes, or opening it again. */
+/** Exactly one emoji (skin tones, flags and joined ones count as one). */
+const ONE_EMOJI = new RegExp('^\\p{RGI_Emoji}$', 'v');
+export const ReactionInput = z.object({ emoji: z.string().max(32).refine((v) => ONE_EMOJI.test(v), 'Choose an emoji'), on: z.boolean() });
+export type ReactionInput = z.infer<typeof ReactionInput>;
+
+/** Settling a thread, or opening it again. */
 export const ResolveThreadInput = z.object({ resolved: z.boolean() });
 export type ResolveThreadInput = z.infer<typeof ResolveThreadInput>;
+
+export const SubscribeInput = z.object({ subscribed: z.boolean() });
+/** A member who could follow a ticket; `canView` is false for someone who may not open it, so cannot be added. */
+export const SubscriberChoice = z.object({ id: z.string(), name: z.string(), canView: z.boolean() });
+export type SubscriberChoice = z.infer<typeof SubscriberChoice>;
+export const ReminderInput = z.object({ remindAt: z.iso.datetime({ offset: true }).nullable() });
+export const ApplyTemplateInput = z.object({ template: z.string().max(63) });

@@ -138,7 +138,7 @@ export const api = {
   explore: (id: string, p: string, entity?: string | null) =>
     request<S.ExploreDto>('GET', `${t(id)}/projects/${p}/explore${qs({ entity })}`),
   places: (id: string, p: string, parent?: string | null) => request<S.PlaceNode[]>('GET', `${t(id)}/projects/${p}/places${qs({ parent })}`),
-  searchPlaces: (id: string, p: string, q: string) => request<S.SearchHit[]>('GET', `${t(id)}/projects/${p}/search${qs({ q })}`),
+  searchPlaces: (id: string, p: string, q: string, type?: string) => request<S.SearchHit[]>('GET', `${t(id)}/projects/${p}/search${qs({ q, type })}`),
   overlays: (id: string, p: string) => request<S.MapOverlayDto[]>('GET', `${t(id)}/projects/${p}/overlays`),
   saveOverlay: (id: string, p: string, input: In<typeof S.MapOverlayInput>, key?: string) =>
     request<S.MapOverlayDto[]>(key ? 'PUT' : 'POST', `${t(id)}/projects/${p}/overlays${key ? `/${key}` : ''}`, input),
@@ -221,6 +221,18 @@ export const api = {
   createWork: (id: string, p: string, input: In<typeof S.WorkItemInput>) => request<S.WorkDetailDto>('POST', `${t(id)}/projects/${p}/work`, input),
   updateWork: (id: string, p: string, itemId: string, patch: In<typeof S.WorkItemUpdate>) => request<S.WorkDetailDto>('PATCH', `${t(id)}/projects/${p}/work/${itemId}`, patch),
   commentWork: (id: string, p: string, itemId: string, input: In<typeof S.WorkComment>) => request<S.WorkDetailDto>('POST', `${t(id)}/projects/${p}/work/${itemId}/comments`, input),
+  linkWork: (id: string, p: string, itemId: string, input: In<typeof S.WorkLinkInput>) => request<S.WorkDetailDto>('POST', `${t(id)}/projects/${p}/work/${itemId}/links`, input),
+  unlinkWork: (id: string, p: string, itemId: string, linkId: string) => request<S.WorkDetailDto>('DELETE', `${t(id)}/projects/${p}/work/${itemId}/links/${linkId}`),
+  editWorkComment: (id: string, p: string, itemId: string, eventId: string, body: string) => request<S.WorkDetailDto>('PATCH', `${t(id)}/projects/${p}/work/${itemId}/comments/${eventId}`, { body }),
+  reactWork: (id: string, p: string, itemId: string, eventId: string, emoji: string, on: boolean) => request<S.WorkDetailDto>('POST', `${t(id)}/projects/${p}/work/${itemId}/comments/${eventId}/reactions`, { emoji, on }),
+  uploadWorkFile: (id: string, p: string, file: Blob, name: string) => request<S.WorkFileDto>('PUT', `${t(id)}/projects/${p}/work-files${qs({ name, type: file.type || 'application/octet-stream' })}`, file),
+  /** A task comment's file as bytes (the API needs the sign-in token). */
+  workFile: async (id: string, p: string, fileId: string): Promise<Blob> => {
+    const token = await accessToken();
+    const res = await fetch(`${env.apiUrl}${t(id)}/projects/${p}/work-files/${fileId}`, { headers: token ? { authorization: `Bearer ${token}` } : {} });
+    if (!res.ok) throw new Error('The file could not be loaded');
+    return res.blob();
+  },
   myWork: (id: string) => request<S.WorkMineDto>('GET', `${t(id)}/work/mine`),
   // A form opened through a link: no sign-in.
   publicForm: (path: string) => request<S.PublicFormDto>('GET', `/public/forms/${path}`, undefined, { anonymous: true }),
@@ -436,6 +448,14 @@ export const api = {
   agentTyping: (id: string, ticketId: string, typing: boolean) => request<void>('POST', `${t(id)}/tickets/${ticketId}/typing`, { typing }),
   linkTicket: (id: string, ticketId: string, input: S.TicketLinkInput) => request<S.TicketDetail>('POST', `${t(id)}/tickets/${ticketId}/links`, input),
   unlinkTicket: (id: string, ticketId: string, linkId: string) => request<S.TicketDetail>('DELETE', `${t(id)}/tickets/${ticketId}/links/${linkId}`),
+  addTicketUrl: (id: string, ticketId: string, input: S.TicketUrlInput) => request<S.TicketDetail>('POST', `${t(id)}/tickets/${ticketId}/urls`, input),
+  removeTicketUrl: (id: string, ticketId: string, urlId: string) => request<S.TicketDetail>('DELETE', `${t(id)}/tickets/${ticketId}/urls/${urlId}`),
+  applyTicketTemplate: (id: string, ticketId: string, template: string) => request<S.TicketDetail>('POST', `${t(id)}/tickets/${ticketId}/template`, { template }),
+  deleteTicket: (id: string, ticketId: string) => request<void>('DELETE', `${t(id)}/tickets/${ticketId}`),
+  setTicketSubscribed: (ticketId: string, subscribed: boolean) => request<S.TicketDetail>('PUT', `/tickets/${ticketId}/subscription`, { subscribed }),
+  subscriberChoices: (id: string, ticketId: string) => request<S.SubscriberChoice[]>('GET', `${t(id)}/tickets/${ticketId}/subscribers`),
+  setSubscriber: (id: string, ticketId: string, userId: string, subscribed: boolean) => request<S.TicketDetail>('PUT', `${t(id)}/tickets/${ticketId}/subscribers/${userId}`, { subscribed }),
+  setTicketReminder: (ticketId: string, remindAt: string | null) => request<S.TicketDetail>('PUT', `/tickets/${ticketId}/reminder`, { remindAt }),
   updateOrgTicket: (id: string, ticketId: string, patch: S.OrgTicketUpdate) => request<S.TicketDetail>('PATCH', `${t(id)}/tickets/${ticketId}`, patch),
   escalateTicket: (id: string, ticketId: string, note?: string) =>
     request<S.TicketDetail>('POST', `${t(id)}/tickets/${ticketId}/escalate`, { note }),
@@ -447,6 +467,8 @@ export const api = {
     request<TicketDetail>('POST', `/tickets/${ticketId}/messages`, input),
   editTicketMessage: (ticketId: string, messageId: string, body: string) => request<TicketDetail>('PATCH', `/tickets/${ticketId}/messages/${messageId}`, { body }),
   resolveThread: (ticketId: string, messageId: string, resolved: boolean) => request<TicketDetail>('POST', `/tickets/${ticketId}/messages/${messageId}/resolve`, { resolved }),
+  reactToMessage: (ticketId: string, messageId: string, emoji: string, on: boolean) => request<TicketDetail>('PUT', `/tickets/${ticketId}/messages/${messageId}/reaction`, { emoji, on }),
+  followThread: (ticketId: string, messageId: string, subscribed: boolean) => request<TicketDetail>('PUT', `/tickets/${ticketId}/messages/${messageId}/subscription`, { subscribed }),
   // The organisation's help desk: its stages, labels and how it takes requests.
   supportDesk: (id: string) => request<S.HelpDeskConfig>('GET', `${t(id)}/support/desk`),
   saveSupportDesk: (id: string, input: S.HelpDeskConfigInput) => request<S.HelpDeskConfig>('PUT', `${t(id)}/support/desk`, input),

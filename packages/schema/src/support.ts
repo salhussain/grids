@@ -42,9 +42,37 @@ export const DEFAULT_SUPPORT_LABELS: SupportLabel[] = [
   { key: 'access', label: 'Access', color: '#f5a623' },
 ];
 
+/** A group of members tickets can be given to (Field support, Data team…). */
+export const SupportTeam = z.object({
+  key: Key,
+  label: z.string().trim().min(1).max(40),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
+  /** Ids of the organisation's members who are in it. */
+  members: z.array(z.uuid()).max(200).default([]),
+});
+export type SupportTeam = z.infer<typeof SupportTeam>;
+
 /** A ready-made reply the team inserts with a click (Zendesk calls these macros). */
 export const SupportCannedReply = z.object({ id: Key, title: z.string().trim().min(1).max(60), body: z.string().trim().min(1).max(4000) });
 export type SupportCannedReply = z.infer<typeof SupportCannedReply>;
+
+/** A ready-made set of ticket properties the team applies in one go, as Linear's issue templates do. Empty fields are left alone. */
+export const SupportTicketTemplate = z.object({
+  id: Key,
+  title: z.string().trim().min(1).max(60),
+  /** What a new ticket's title and description start as. They never change a ticket that already exists. */
+  subject: z.string().max(200).default(''),
+  body: z.string().max(8000).default(''),
+  team: z.string().max(63).nullable().default(null),
+  category: z.enum(['question', 'bug', 'billing', 'feature_request', 'account', 'other']).nullable().default(null),
+  priority: z.enum(['low', 'normal', 'high', 'urgent']).nullable().default(null),
+  stage: z.string().max(63).nullable().default(null),
+  /** Added to the labels already on the ticket. */
+  labels: z.array(z.string().max(63)).max(10).default([]),
+  /** Sets the due date this many days after the template is applied. */
+  dueInDays: z.number().int().min(0).max(365).nullable().default(null),
+});
+export type SupportTicketTemplate = z.infer<typeof SupportTicketTemplate>;
 
 /** One website that may show the help window: where it is, its own key, and how many requests it may send an hour. */
 export const SupportEmbedSite = z.object({
@@ -88,9 +116,14 @@ export const HelpDeskConfig = z
     categoryIcons: z.record(z.string().max(60), z.string().max(60)).default({}),
     stages: z.array(SupportStage).min(2).max(15).default(DEFAULT_SUPPORT_STAGES),
     labels: z.array(SupportLabel).max(30).default(DEFAULT_SUPPORT_LABELS),
+    teams: z.array(SupportTeam).max(30).default([]),
     replies: z.array(SupportCannedReply).max(30).default([]),
+    templates: z.array(SupportTicketTemplate).max(30).default([]),
   })
   .superRefine((c, ctx) => {
+    if (new Set(c.teams.map((t) => t.key)).size !== c.teams.length) ctx.addIssue({ code: 'custom', path: ['teams'], message: 'Two teams share a key' });
+    // `none` is how a list is filtered to tickets with no team.
+    if (c.teams.some((t) => t.key === 'none')) ctx.addIssue({ code: 'custom', path: ['teams'], message: 'Give the team another name' });
     if (new Set(c.stages.map((s) => s.key)).size !== c.stages.length) ctx.addIssue({ code: 'custom', path: ['stages'], message: 'Two stages share a key' });
     if (c.stages[0]?.kind !== 'open') ctx.addIssue({ code: 'custom', path: ['stages'], message: 'The first stage is where new requests start: make it a waiting stage' });
     if (!c.stages.some((s) => s.kind === 'done')) ctx.addIssue({ code: 'custom', path: ['stages'], message: 'Add a finished stage, such as Resolved' });

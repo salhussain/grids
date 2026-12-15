@@ -2,7 +2,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import {
   isDatabaseKind,
-  PARAM_TYPES,
   type DatasetDto,
   type DatasetInputRef,
   type DatasetParam,
@@ -30,52 +29,14 @@ import {
   useToast,
 } from '@grids/ui';
 import { columnKind, KIND_ICON, KIND_LABEL, type ColumnKind } from './columnTypes';
-import {
-  AlertTriangle,
-  AlignLeft,
-  Braces,
-  ChevronDown,
-  ChevronRight,
-  ChevronsRight,
-  Columns3,
-  Copy,
-  Eye,
-  Database,
-  FileSpreadsheet,
-  Globe,
-  Hash,
-  CalendarClock,
-  Type,
-  History,
-  ClipboardList,
-  Layers,
-  MapPin,
-  Play,
-  Plus,
-  RefreshCw,
-  Save,
-  Search,
-  Settings,
-  Sigma,
-  SlidersHorizontal,
-  Table2,
-  Trash2,
-  X,
-  PenLine,
-  Zap,
-  Pencil,
-  Rows3,
-  Bug,
-  ArrowDown,
-  ArrowUp,
-  Download,
-  Filter,
-} from 'lucide-react';
+import { AlertTriangle, AlignLeft, ArrowLeft, Braces, ChevronDown, ChevronRight, ChevronsRight, Columns3, Copy, Eye, Database, FileSpreadsheet, Globe, Hash, CalendarClock, Type, History, ClipboardList, Layers, MapPin, Play, Plus, RefreshCw, Save, Search, Settings, Sigma, Table2, Trash2, X, PenLine, Zap, Pencil, Rows3, Bug, ArrowDown, ArrowUp, Download, Filter, Code } from 'lucide-react';
+import { bigTrigger, ChoiceSelect, SettingRow } from './fields';
+import { CustomPane, DataPane, FilterPop, RowMenu, SourcePick, type Col, type FilterAt } from './RowsView';
+import { condition, quote, readSimple, tableParts, writeSimple, type Test } from './simpleQuery';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { contrastOn } from '../../theme';
 import { api } from '../../api';
-import { KIND } from './ConnectionsTab';
 import {
   DurationInput,
   fromMinutes,
@@ -148,19 +109,8 @@ const snake = (v: string) =>
     .replace(/^(\d)/, 'd_$1')
     .slice(0, 60);
 
-const QUOTE: Record<string, [string, string]> = {
-  mysql: ['`', '`'],
-  mariadb: ['`', '`'],
-  clickhouse: ['`', '`'],
-  bigquery: ['`', '`'],
-  mssql: ['[', ']'],
-};
-const quote = (kind: string, id: string) => {
-  const [a, b] = QUOTE[kind] ?? ['"', '"'];
-  return `${a}${id.replaceAll(b, b + b)}${b}`;
-};
-
 type Mode = 'connection' | 'local';
+type Side = 'data' | 'filters' | 'settings';
 interface Draft {
   name: string;
   description: string;
@@ -230,22 +180,29 @@ const sourceOf = (d: Draft): DatasetSource =>
       : { type: 'script', language: d.lang, code: d.sql, inputs: d.inputs };
 
 /**
- * Builds a dataset from SQL in a full-screen pop-up: pick a database connection (or forms, files, APIs and
- * other datasets), write a query, see the rows, and save. A saved dataset is refreshed into rows that
+ * Opens a dataset on its rows, in a full-screen pop-up: pick where they come from, filter them, choose the columns,
+ * and save. The query behind them is one button away, for joins and calculations. A saved dataset is refreshed into rows that
  * dashboards read.
  */
 export function DatasetEditor() {
+  const { datasetKey } = useParams({ strict: false }) as { datasetKey?: string };
+  // A new dataset gets its own page once saved: the editor starts over there, from what was saved.
+  return <Editor key={datasetKey ?? ''} datasetKey={datasetKey} />;
+}
+
+function Editor({ datasetKey }: { datasetKey?: string }) {
   const { tenantId, project, base } = useProject();
   const navigate = useNavigate();
   const toast = useToast();
   const qc = useQueryClient();
-  const { datasetKey } = useParams({ strict: false }) as { datasetKey?: string };
   const search = useSearch({ strict: false }) as {
     name?: string;
     description?: string;
     type?: Mode;
     lang?: Exclude<Lang, 'sql'>;
     from?: string;
+    /** Opens on the query instead of the rows. */
+    query?: boolean;
   };
   /** Where a new dataset starts: on a connection, or reading a form, a file or API, or another dataset. */
   const start = (): Draft => {
@@ -274,7 +231,7 @@ export function DatasetEditor() {
       sql:
         lang === 'sql'
           ? inputs.length
-            ? `select * from ${alias}`
+            ? `select * from ${quote('local', alias)}`
             : ''
           : starter(lang, inputs.length ? alias : ''),
     };
@@ -312,17 +269,22 @@ export function DatasetEditor() {
   // Like a database tool: a page of rows at a time, the next page on request or when the grid is scrolled to its end.
   const [pageSize, setPageSize] = useState<number>(200);
   const [counts, setCounts] = useState<Record<number, number | 'busy' | 'na'>>({});
-  // A dataset named in the New dataset dialog needs no settings pop-up first.
-  // A dataset that arrives without a name (not from the New dataset dialog) is asked for it first, with nothing behind.
-  const [askName, setAskName] = useState(isNew && !search.name?.trim());
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [pane, setPane] = useState<'results' | 'debug'>('results');
   // The results stay out of the way while the query is being written; running (or opening a saved dataset) brings them up.
   const [resultsOpen, setResultsOpen] = useState(false);
   const autoRan = useRef(false);
-  // The left panel: where the data comes from, then what is defined on it.
-  const [side, setSide] = useState<'source' | 'parameters'>('source');
+  const autoName = useRef(search.name ?? '');
+  // The left panel holds everything about the dataset that is not the query itself.
+  const [side, setSide] = useState<Side>('data');
+  // The rows come first. The query shows when asked for, and at once for new code, which has no rows without it.
+  const [code, setCode] = useState(!!search.query || (isNew && !!search.lang));
+  const [picking, setPicking] = useState(false);
+  const [filterAt, setFilterAt] = useState<FilterAt | null>(null);
+  // What the rows on screen were read with, so that a change reads them again.
+  const shown = useRef<string | null>(null);
+  // The columns a source turned out to have, for the ones that cannot say so beforehand (files and APIs).
+  const [seenCols, setSeenCols] = useState<{ from: string; cols: string[] } | null>(null);
 
   useEffect(() => {
     if (existing && !draft) {
@@ -392,7 +354,7 @@ export function DatasetEditor() {
     const rows = more ?? pageSize;
     if (!draft || !canRun || running) return;
     const debug =
-      isCode && breakpoints.length ? { lines: breakpoints, stop: how === 'debug' } : undefined;
+      code && isCode && breakpoints.length ? { lines: breakpoints, stop: how === 'debug' } : undefined;
     const reuse = how === 'new' ? null : (current?.id ?? null);
     const id = reuse ?? ++runSeq.current;
     const base = selection?.trim() ? selection : draft.sql;
@@ -489,16 +451,42 @@ export function DatasetEditor() {
   };
   const runNew = (selection?: string) => void execute('new', selection);
   const debugIt = () => void execute('debug');
-  // A saved dataset shows its rows when it is opened.
+  // Beside the query, a saved dataset runs once when it opens.
   useEffect(() => {
-    if (isNew || !draft || !canRun || autoRan.current) return;
+    if (!code || isNew || !draft || !canRun || autoRan.current) return;
     autoRan.current = true;
-    void execute('run');
-  }, [isNew, draft, canRun]);
+    if (!runs.length) void execute('run');
+  }, [code, isNew, draft, canRun]);
+  // On the rows there is nothing to run: they are read again whenever what they are made of changes.
+  const wanted = draft && canRun ? JSON.stringify([sourceOf(draft), draft.parameters.filter((x) => x.name)]) : null;
+  useEffect(() => {
+    if (code || !wanted || running || wanted === shown.current) return;
+    const id = setTimeout(() => {
+      shown.current = wanted;
+      void execute('run', undefined, undefined, '');
+    }, 150);
+    return () => clearTimeout(id);
+  }, [code, wanted, running]);
+  const showRows = () => {
+    clearRuns();
+    shown.current = null;
+    setPane('results');
+    setCode(false);
+  };
+  const showQuery = () => {
+    autoRan.current = true;
+    setSide('data');
+    setResultsOpen(true);
+    setCode(true);
+  };
 
+  /** What the rows depend on. A new name or description alone does not load them again. */
+  const rowsFrom = (d: Draft) => JSON.stringify([sourceOf(d), d.parameters.filter((x) => x.name)]);
   const save = useMutation({
-    mutationFn: async (refresh: boolean) => {
+    mutationFn: async () => {
       const d = draft!;
+      const before = JSON.parse(saved) as Draft | null;
+      const load = !existing?.lastMaterialisedAt || !!existing.refreshError || !before || rowsFrom(before) !== rowsFrom(d);
       const list = await api.saveDataset(
         tenantId,
         project.key,
@@ -510,34 +498,50 @@ export function DatasetEditor() {
           source: sourceOf(d),
           settings: {
             timeColumn: d.timeColumn,
-            metrics: [],
+            metrics: existing?.settings.metrics ?? [],
             parameters: d.parameters.filter((p) => p.name),
             runPerViewer: d.runPerViewer,
           },
         },
         existing?.key,
       );
-      qc.setQueryData(['datasets', tenantId, project.key], list);
       setSaved(JSON.stringify(d));
-      if (refresh) return api.refreshDataset(tenantId, project.key, key);
-      return list;
+      if (!load) return { list, load, failed: null };
+      // The definition is saved by now, so a query that fails is reported without losing it.
+      try {
+        return { list: await api.refreshDataset(tenantId, project.key, key), load, failed: null };
+      } catch (e) {
+        return { list, load, failed: e as Error };
+      }
     },
-    onSuccess: (list, refresh) => {
+    onSuccess: ({ list, load, failed }) => {
       qc.setQueryData(['datasets', tenantId, project.key], list);
       void qc.invalidateQueries({ queryKey: ['dataset-rows', tenantId, project.key] });
       const ds = list.find((x) => x.key === key);
+      if (failed) void qc.invalidateQueries({ queryKey: ['datasets', tenantId, project.key] });
       toast(
-        refresh && ds?.freshness.live
-          ? `Saved · the query returned ${ds.rowCount.toLocaleString()} rows`
-          : refresh
-            ? `Saved · ${ds?.rowCount.toLocaleString() ?? 0} rows loaded`
+        failed
+          ? 'Saved, but its rows could not be loaded'
+          : load
+            ? `Saved · ${ds?.rowCount.toLocaleString() ?? 0} rows ${ds?.freshness.live ? 'returned' : 'loaded'}`
             : 'Saved',
+        failed ? 'warn' : 'good',
       );
+      // The page of the saved dataset reads its rows itself.
+      if (isNew) return void navigate({ to: `${base}/datasets/${key}/edit`, search: code ? { query: true } : {}, replace: true });
       // Saving brings the results up too: the rows of the last run, or a fresh run of the saved query.
-      if (runs.length) setResultsOpen(true);
+      if (runs.length && !failed) setResultsOpen(true);
       else void execute('run');
-      if (isNew) void navigate({ to: `${base}/datasets/${key}/edit`, replace: true });
     },
+  });
+  const reload = useMutation({
+    mutationFn: () => api.refreshDataset(tenantId, project.key, key),
+    onSuccess: (list) => {
+      qc.setQueryData(['datasets', tenantId, project.key], list);
+      void qc.invalidateQueries({ queryKey: ['dataset-rows', tenantId, project.key] });
+      toast(`${list.find((x) => x.key === key)?.rowCount.toLocaleString() ?? 0} rows loaded`);
+    },
+    onError: () => void qc.invalidateQueries({ queryKey: ['datasets', tenantId, project.key] }),
   });
 
   const close = async () => {
@@ -652,7 +656,7 @@ export function DatasetEditor() {
           ...add.map((n) => ({ name: n, label: paramLabel(n), type: typeOf(n), default: '' }) as DatasetParam),
         ],
       });
-      if (add.length) toast(add.length === 1 ? `Added the parameter :${add[0]}` : `Added ${add.length} parameters`);
+      if (add.length) toast(add.length === 1 ? `Added the viewer filter :${add[0]}` : `Added ${add.length} viewer filters`);
     }, 700);
     return () => clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -666,43 +670,143 @@ export function DatasetEditor() {
       </div>,
     );
   const kind = draft.mode === 'connection' ? (conn?.kind ?? 'postgres') : 'local';
-  const dialect = (KIND as Record<string, { label: string }>)[kind]?.label ?? 'SQL';
   const taken = (datasets.data ?? []).some(
     (d) =>
       d.key !== existing?.key &&
       (d.key === key || d.name.trim().toLowerCase() === draft.name.trim().toLowerCase()),
   );
   const valid = !!draft.name.trim() && !!key && !taken && canRun;
-  // A new dataset starts with just this question: the editor behind it opens once it has a name.
-  if (askName)
-    return (
-      <SettingsDialog
-        open
-        onClose={() => void close()}
-        onDone={() => setAskName(false)}
-        draft={draft}
-        isNew={isNew}
-        taken={taken}
-        onName={(name) => set({ name })}
-        onLang={(l) => void changeLang(l)}
-        onChange={set}
-        usedBy={null}
+  const isLocal = draft.mode === 'local';
+  const only = isLocal && draft.inputs.length === 1 ? draft.inputs[0]! : null;
+  const srcConn = only?.kind === 'connection' ? sources.data?.connections.find((c) => c.key === only.ref) : undefined;
+  // A query that only filters and picks columns is edited without its text. One input from a database needs SQL of its own.
+  const read = isCode ? null : readSimple(kind, draft.sql);
+  const simple =
+    read && (!isLocal || (only && !(srcConn && isDatabaseKind(srcConn.kind)) && tableParts(kind, read.from).join('.') === only.as)) ? read : null;
+  const parts = simple && !isLocal ? tableParts(kind, simple.from) : [];
+  const inCatalog = parts.length
+    ? catalog.data?.tables.find((t) => t.name === parts.at(-1) && (parts.length < 2 || t.schema === parts.at(-2)))
+    : undefined;
+  const known =
+    inCatalog?.columns.map((c) => c.name) ??
+    (only?.kind === 'form'
+      ? sources.data?.forms.find((f) => f.key === only.ref)?.columns
+      : only?.kind === 'entity'
+        ? sources.data?.entities.find((f) => f.key === only.ref)?.columns
+        : only?.kind === 'entity_types'
+          ? sources.data?.entityTypes.columns
+          : only?.kind === 'dataset'
+            ? sources.data?.datasets.find((f) => f.key === only.ref)?.columns
+            : undefined);
+  const fromId = JSON.stringify([draft.connection, simple?.from, only]);
+  const starCols = simple && !simple.columns && result ? result.columns.map((c) => c.name) : undefined;
+  const remembered = seenCols?.from === fromId ? seenCols.cols : undefined;
+  const sourceCols = known?.length ? known : (starCols ?? remembered);
+  const typeOfCol = (name: string) =>
+    [inCatalog?.columns.find((c) => c.name === name)?.type, result?.columns.find((c) => c.name === name)?.type].filter(Boolean).join(' ') ||
+    existing?.columnTypes[name] ||
+    '';
+  const cols: Col[] = [
+    ...new Set([...(sourceCols ?? []), ...(simple?.columns ?? []), ...(sourceCols ? [] : (simple?.tests.map((t) => t.name) ?? []))]),
+  ].map((name) => {
+    const type = typeOfCol(name);
+    return { name, type, kind: columnKind(name, type, (result?.rows ?? []).slice(0, 50).map((x) => x[name])) };
+  });
+  const setSimple = (q: NonNullable<typeof simple>) => {
+    if (starCols && !known?.length) setSeenCols({ from: fromId, cols: starCols });
+    const whole = !q.columns && !q.tests.length;
+    set({
+      sql: writeSimple(kind, q),
+      // Untouched, it is the table itself again.
+      table: whole && !isLocal && parts.length === 2 ? parts.join('.') : null,
+      ...(q.columns && draft.timeColumn && !q.columns.includes(draft.timeColumn) ? { timeColumn: null } : {}),
+    });
+  };
+  const addTest = (t: Test, index?: number) =>
+    simple && setSimple({ ...simple, tests: index === undefined ? [...simple.tests, t] : simple.tests.map((x, i) => (i === index ? t : x)) });
+  const freeName = (wantedName: string) => {
+    const used = new Set((datasets.data ?? []).flatMap((d) => [d.key, d.name.trim().toLowerCase()]));
+    let n = wantedName;
+    for (let i = 2; used.has(n.toLowerCase()) || used.has(snake(n)); i++) n = `${wantedName} ${i}`;
+    return n;
+  };
+  /** A new dataset is called after what it reads until it is given a name. */
+  const named = (from: string) => {
+    if (!isNew || (draft.name.trim() && draft.name !== autoName.current)) return {};
+    autoName.current = freeName(from);
+    return { name: autoName.current };
+  };
+  const pickTable = (schemaName: string, name: string) => {
+    const id = schemaName ? `${quote(kind, schemaName)}.${quote(kind, name)}` : quote(kind, name);
+    set({
+      table: `${schemaName}.${name}`,
+      sql: `select * from ${id}`,
+      ...(!code && { timeColumn: null }),
+      ...named(paramLabel(name)),
+    });
+    setPicking(false);
+  };
+  const pickSource = (k: DatasetInputRef['kind'], ref: string) => {
+    const as = snake(ref) || 'data';
+    const s = sources.data;
+    const label =
+      (k === 'form' ? s?.forms : k === 'entity' ? s?.entities : k === 'dataset' ? s?.datasets : s?.connections)?.find((x) => x.key === ref)?.name ??
+      'Entity types';
+    set({
+      inputs: [{ kind: k, ref, as } as DatasetInputRef],
+      sql: `select * from ${quote('local', as)}`,
+      lang: 'sql',
+      timeColumn: null,
+      ...named(label),
+    });
+  };
+  const needsTable = !isLocal && !draft.sql.trim();
+  const needsSource = isLocal && !draft.inputs.length && !draft.sql.trim();
+  const rowsPane = () => {
+    if (!isLocal && (needsTable || picking))
+      return (
+        <>
+          {picking && !needsTable && (
+            <button type="button" onClick={() => setPicking(false)} className="flex items-center gap-1.5 px-3 pt-3 text-xs font-medium text-accent-700 hover:underline">
+              <ArrowLeft className="size-3.5" /> Back
+            </button>
+          )}
+          <ConnectionSide draft={draft} dbs={dbs} loading={connections.isPending} catalog={catalog} onConnection={(c) => set({ connection: c, table: null, sql: '' })} onTable={pickTable} />
+        </>
+      );
+    if (!simple && !needsSource)
+      return (
+        <CustomPane
+          code={isCode}
+          reads={
+            isLocal
+              ? draft.inputs.map((i) => {
+                  const s = sources.data;
+                  return (i.kind === 'form' ? s?.forms : i.kind === 'entity' ? s?.entities : i.kind === 'dataset' ? s?.datasets : i.kind === 'connection' ? s?.connections : undefined)?.find((x) => x.key === i.ref)?.name ?? i.as;
+                })
+              : [conn?.name ?? draft.connection]
+          }
+          onEdit={showQuery}
+        />
+      );
+    const source = isLocal ? (
+      <SourcePick
+        key={fromId}
+        input={only ?? undefined}
+        sources={sources.data}
+        self={existing?.key}
+        onPick={pickSource}
+        onPatch={(p) => only && set({ inputs: [{ ...only, ...p } as DatasetInputRef] })}
       />
+    ) : (
+      <button type="button" aria-label="Change the table" onClick={() => setPicking(true)} {...bigTrigger(Table2, parts.at(-1) ?? '', conn?.name ?? draft.connection)} />
     );
+    if (!simple) return <div className="p-3">{source}</div>;
+    return <DataPane source={source} query={simple} columns={cols} partial={!sourceCols} onFilter={setFilterAt} onChange={setSimple} />;
+  };
 
   return shell(
     <>
-      <SettingsDialog
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        draft={draft}
-        isNew={isNew}
-        taken={taken}
-        onName={(name) => set({ name })}
-        onLang={(l) => void changeLang(l)}
-        onChange={set}
-        usedBy={existing ? usedBy : null}
-      />
       {historyOpen && existing && (
         <HistoryDialog
           tenantId={tenantId}
@@ -720,36 +824,44 @@ export function DatasetEditor() {
       )}
       <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-zinc-200 bg-snow px-4 py-2.5 sm:px-6">
         <div className="min-w-0 flex-1">
-          <h1
-            className="truncate px-1 text-xl font-semibold tracking-tight"
-            title="Change the name in the settings"
-          >
-            {draft.name || 'Untitled dataset'}
-          </h1>
+          <input
+            aria-label="Name"
+            placeholder="Name this dataset"
+            title="Click to rename"
+            maxLength={120}
+            value={draft.name}
+            onChange={(e) => set({ name: e.target.value })}
+            onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+            className="-my-0.5 max-w-full min-w-48 truncate border border-transparent bg-transparent px-1 text-xl font-semibold tracking-tight [field-sizing:content] placeholder:text-zinc-400 hover:border-zinc-300 focus:border-accent-600 focus:outline-none"
+          />
           <p className="flex flex-wrap items-center gap-x-3 px-1 text-xs text-zinc-500">
-            <span className="inline-flex items-center gap-1">
-              {draft.mode === 'connection' ? (
-                <Database className="size-3" />
-              ) : (
-                <ClipboardList className="size-3" />
-              )}
-              {draft.mode === 'connection'
-                ? draft.table
-                  ? `${dialect} table`
-                  : `${dialect} SQL`
-                : `${LANGS.find((l) => l.id === draft.lang)?.label} over ${draft.inputs.length ? draft.inputs.map((i) => i.ref).join(', ') : 'your data'}`}
-            </span>
-            {key && <span className="font-mono">{key}</span>}
-            {existing?.lastMaterialisedAt &&
-              (draft.mode === 'connection' ? (
-                <span>Live · last queried {relTime(existing.lastMaterialisedAt)}</span>
-              ) : (
-                <span>{existing.rowCount.toLocaleString()} rows stored</span>
-              ))}
+            {draft.mode === 'connection' ? (
+              <span className="inline-flex items-center gap-1">
+                <span className="size-1.5 rounded-full bg-accent-600" aria-hidden /> Live from {conn?.name ?? 'the database'}
+                {existing?.lastMaterialisedAt && ` · last queried ${relTime(existing.lastMaterialisedAt)}`}
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1">
+                <Rows3 className="size-3" aria-hidden />
+                {existing?.lastMaterialisedAt
+                  ? `Stored copy · ${existing.rowCount.toLocaleString()} rows · updated ${relTime(existing.lastMaterialisedAt)}`
+                  : `Stored copy · ${existing ? 'no rows yet' : 'no rows until you save'}`}
+              </span>
+            )}
+            {existing?.refreshError && !dirty && (
+              <button type="button" onClick={() => setSide('settings')} className="text-red-700 hover:underline">
+                Last refresh failed
+              </button>
+            )}
             {taken && <span className="text-red-700">Another dataset already has this name</span>}
             {dirty && <span className="text-amber-700">Unsaved changes</span>}
           </p>
         </div>
+        {(code || !(needsTable || needsSource)) && (
+          <Button variant="secondary" icon={code ? Table2 : Code} onClick={code ? showRows : showQuery}>
+            {code ? 'Show rows' : isCode ? 'Edit code' : 'Edit query'}
+          </Button>
+        )}
         {existing && (
           <button
             type="button"
@@ -761,46 +873,25 @@ export function DatasetEditor() {
             <History className="size-5" />
           </button>
         )}
-        <button
-          type="button"
-          onClick={() => setSettingsOpen(true)}
-          aria-label="Dataset settings"
-          title="Name, language and description"
-          className="p-2 text-zinc-500 hover:bg-zinc-100 hover:text-ink"
+        <Button
+          icon={Save}
+          disabled={!valid || !(dirty || isNew)}
+          loading={save.isPending}
+          onClick={() => save.mutate()}
+          title={
+            !canRun
+              ? needsTable
+                ? 'Pick a table first'
+                : needsSource
+                  ? 'Choose a source first'
+                  : 'Write a query first'
+              : draft.mode === 'connection'
+                ? 'Saves the dataset. Rows stay in the database and are read when asked for.'
+                : 'Saves the dataset and loads its rows'
+          }
         >
-          <Settings className="size-5" />
-        </button>
-        {draft.mode === 'connection' ? (
-          <Button
-            icon={Save}
-            disabled={!valid || !dirty}
-            loading={save.isPending}
-            onClick={() => save.mutate(true)}
-            title="Saves the dataset and queries the database once to learn its columns. No rows are stored."
-          >
-            Save
-          </Button>
-        ) : (
-          <>
-            <Button
-              variant="secondary"
-              icon={Save}
-              disabled={!valid || !dirty}
-              loading={save.isPending && !save.variables}
-              onClick={() => save.mutate(false)}
-            >
-              Save
-            </Button>
-            <Button
-              icon={RefreshCw}
-              disabled={!valid}
-              loading={save.isPending && !!save.variables}
-              onClick={() => save.mutate(true)}
-            >
-              Save and load rows
-            </Button>
-          </>
-        )}
+          Save
+        </Button>
         <button
           type="button"
           onClick={() => void close()}
@@ -812,20 +903,19 @@ export function DatasetEditor() {
         </button>
       </header>
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[25rem_1fr]">
-        <aside className="grid min-h-0 grid-cols-[2.75rem_1fr] border-b border-zinc-200 bg-snow lg:border-e lg:border-b-0">
-          <div
-            role="tablist"
-            aria-orientation="vertical"
-            aria-label="Dataset parts"
-            className="border-e border-zinc-200 bg-zinc-50 py-1.5"
-          >
+      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[var(--side)_1fr]" style={{ '--side': code ? '25rem' : '20rem' } as React.CSSProperties}>
+        <aside className="flex min-h-0 flex-col border-b border-zinc-200 bg-snow lg:border-e lg:border-b-0">
+          <div role="tablist" aria-label="Dataset settings" className="flex shrink-0 overflow-x-auto border-b border-zinc-200 px-1.5">
             {(
               [
-                ['source', 'Source', draft.mode === 'connection' ? Database : ClipboardList, 0, 0],
-                ['parameters', 'Parameters', SlidersHorizontal, draft.parameters.length, 0],
+                ['data', 'Data', 0],
+                ['filters', 'Viewer filters', draft.parameters.length],
+                ['settings', 'Settings', 0],
               ] as const
-            ).map(([id, label, Icon, n, bad]) => (
+            )
+              // Viewer filters are written into the query, so they show beside it, or where there are some.
+              .filter(([id]) => id !== 'filters' || code || draft.parameters.length > 0)
+              .map(([id, label, n]) => (
               <button
                 key={id}
                 type="button"
@@ -833,53 +923,81 @@ export function DatasetEditor() {
                 aria-selected={side === id}
                 onClick={() => setSide(id)}
                 className={cx(
-                  'flex w-full flex-col items-center gap-2 border-s-[3px] px-0 py-3 text-xs font-medium',
-                  side === id
-                    ? 'border-accent-600 bg-snow text-ink'
-                    : 'border-transparent text-zinc-500 hover:text-ink',
+                  '-mb-px inline-flex shrink-0 items-center gap-1 border-b-2 px-2 py-2.5 text-[13px] whitespace-nowrap',
+                  side === id ? 'border-accent-600 font-medium text-ink' : 'border-transparent text-zinc-600 hover:text-ink',
                 )}
               >
-                <Icon className="size-4 -rotate-90" aria-hidden />
-                <span className="[writing-mode:vertical-rl] rotate-180">{label}</span>
-                {n > 0 && (
-                  <span
-                    className={cx(
-                      'rounded-full px-1.5 text-[10px] leading-4',
-                      bad ? 'bg-red-700 text-white' : 'bg-accent-600 text-on-accent',
-                    )}
-                    title={bad ? `${bad} need${bad === 1 ? 's' : ''} fixing` : undefined}
-                  >
-                    {bad ? '!' : n}
-                  </span>
-                )}
+                {label}
+                {n > 0 && <span className="num bg-accent-600 px-1 text-[10px] leading-4 text-on-accent">{n}</span>}
               </button>
             ))}
           </div>
-          <div className="min-h-0 min-w-0 overflow-y-auto">
-            {side === 'parameters' ? (
-              <ParametersPane
+          <div role="tabpanel" className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+            {side === 'filters' ? (
+              <ParametersPane draft={draft} onChange={set} auto={autoParams.current} onManual={(name) => autoParams.current.delete(name)} />
+            ) : side === 'settings' ? (
+              <div className="space-y-4 p-3">
+                <Field label="Description" intro="What the rows are, for the people who build dashboards">
+                  <Textarea placeholder="e.g. Cases reported by each clinic, one row a week" maxLength={500} value={draft.description} onChange={(e) => set({ description: e.target.value })} className="min-h-16" />
+                </Field>
+                <DateColumn
+                  columns={
+                    result && (!code || current?.ran === draft.sql)
+                      ? result.columns
+                      : (existing?.columns ?? []).map((name) => ({ name, type: existing?.columnTypes[name] ?? '' }))
+                  }
+                  rows={result?.rows ?? []}
+                  value={draft.timeColumn}
+                  onChange={(timeColumn) => set({ timeColumn })}
+                />
+                <RefreshPane
+                  draft={draft}
+                  from={conn?.name}
+                  existing={existing}
+                  dirty={dirty}
+                  busy={reload.isPending}
+                  error={reload.error}
+                  onRefresh={() => reload.mutate()}
+                  onChange={set}
+                />
+                {existing && (
+                  <dl className="space-y-1.5 border-t border-zinc-200 pt-4 text-xs">
+                    <div className="flex gap-3">
+                      <dt className="w-16 shrink-0 text-zinc-500">Used by</dt>
+                      <dd>{usedBy.length ? usedBy.join(', ') : 'No dashboards yet'}</dd>
+                    </div>
+                    <div className="flex gap-3">
+                      <dt className="w-16 shrink-0 text-zinc-500">Key</dt>
+                      <dd className="font-mono">{existing.key}</dd>
+                    </div>
+                  </dl>
+                )}
+              </div>
+            ) : !code ? (
+              rowsPane()
+            ) : draft.mode === 'connection' ? (
+              <ConnectionSide
                 draft={draft}
-                onChange={set}
-                auto={autoParams.current}
-                onManual={(name) => autoParams.current.delete(name)}
+                dbs={dbs}
+                loading={connections.isPending}
+                catalog={catalog}
+                onConnection={(c) => set({ connection: c, table: null })}
+                onTable={pickTable}
               />
             ) : (
-              <>
-                {draft.mode === 'connection' ? (
-                  <ConnectionSide
-                    draft={draft}
-                    dbs={dbs}
-                    loading={connections.isPending}
-                    catalog={catalog}
-                    onConnection={(c) => set({ connection: c, table: null })}
-                    onTable={(schemaName, name) => {
-                      const ident = schemaName
-                        ? `${quote(kind, schemaName)}.${quote(kind, name)}`
-                        : quote(kind, name);
-                      set({ table: `${schemaName}.${name}`, sql: `select * from ${ident}` });
-                    }}
-                  />
-                ) : (
+              <div className="flex h-full min-h-0 flex-col">
+                <div className="shrink-0 border-b border-zinc-200 p-3">
+                  <Field label="Written in">
+                    <Listbox
+                      label="Written in"
+                      value={draft.lang}
+                      onChange={(v) => void changeLang(v as Lang)}
+                      options={LANGS.map((l) => ({ value: l.id, label: l.label, description: l.about }))}
+                      trigger={bigTrigger(Code, LANGS.find((l) => l.id === draft.lang)?.label ?? '', LANGS.find((l) => l.id === draft.lang)?.about ?? '')}
+                    />
+                  </Field>
+                </div>
+                <div className="min-h-0 flex-1">
                   <LocalSide
                     tenantId={tenantId}
                     projectKey={project.key}
@@ -890,12 +1008,53 @@ export function DatasetEditor() {
                     error={sources.error}
                     onChange={(inputs) => set({ inputs })}
                   />
-                )}
-              </>
+                </div>
+              </div>
             )}
           </div>
         </aside>
 
+        {!code ? (
+          <main className="flex min-h-0 min-w-0 flex-col bg-snow">
+            {!!(save.error || current?.error) && (
+              <div className="shrink-0 p-3 pb-0">{current?.error ? <QueryError error={current.error} /> : <ErrorNotice error={save.error} />}</div>
+            )}
+            {needsTable || needsSource ? (
+              <div className="grid flex-1 place-items-center p-6 text-center text-sm text-zinc-500">
+                <p>
+                  <Table2 className="mx-auto mb-2 size-8 text-zinc-300" aria-hidden />
+                  {needsTable ? 'Pick a table to see its rows.' : 'Choose a source to see its rows.'}
+                </p>
+              </div>
+            ) : result ? (
+              <ResultsPanel
+                plain
+                columns={simple ? cols : undefined}
+                result={result}
+                running={running}
+                filtered={!!simple?.tests.length}
+                onFilterAt={simple ? setFilterAt : undefined}
+                onTest={simple ? (t) => addTest(t) : undefined}
+                onHide={
+                  simple && result.columns.length > 1
+                    ? (name) => setSimple({ ...simple, columns: (simple.columns ?? result.columns.map((c) => c.name)).filter((c) => c !== name) })
+                    : undefined
+                }
+                onFilter={() => {}}
+                pageSize={pageSize}
+                onPageSize={setPageSize}
+                onMore={fetchMore}
+                onRefresh={() => void execute('run', undefined, undefined, '')}
+                canRun={canRun}
+              />
+            ) : current?.error ? null : (
+              <Loading />
+            )}
+            {filterAt && simple && (
+              <FilterPop at={filterAt} columns={cols} rows={result?.rows ?? []} onApply={(t) => addTest(t, filterAt.index)} onClose={() => setFilterAt(null)} />
+            )}
+          </main>
+        ) : (
         <main className="flex min-h-0 min-w-0 flex-col">
           <div
             className={cx(
@@ -903,21 +1062,6 @@ export function DatasetEditor() {
               resultsOpen ? 'shrink-0' : 'flex min-h-0 flex-1 flex-col',
             )}
           >
-            {draft.mode === 'local' && (
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-zinc-200 px-3 py-2">
-                <button
-                  type="button"
-                  onClick={() => setSettingsOpen(true)}
-                  title="Change the language"
-                  className="border border-zinc-300 bg-canvas px-2 py-0.5 text-xs font-medium hover:bg-zinc-100"
-                >
-                  {LANGS.find((l) => l.id === draft.lang)?.label}
-                </button>
-                <span className="text-xs text-zinc-500">
-                  {LANGS.find((l) => l.id === draft.lang)?.about}
-                </span>
-              </div>
-            )}
             <div className={cx('flex', !resultsOpen && 'min-h-0 flex-1')}>
               <div
                 role="toolbar"
@@ -1021,14 +1165,11 @@ export function DatasetEditor() {
                 </Suspense>
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-3 border-t border-zinc-200 px-3 py-2">
-              {draft.mode === 'local' && draft.lang !== 'sql' && (
-                <span className="text-xs text-zinc-500">
-                  Runs in a sandbox, no network.{' '}
-                  {draft.lang === 'python' ? 'The first run takes a few seconds.' : ''}
-                </span>
-              )}
-            </div>
+            {isCode && (
+              <p className="border-t border-zinc-200 px-3 py-2 text-xs text-zinc-500">
+                Runs in a sandbox, no network.{draft.lang === 'python' ? ' The first run takes a few seconds.' : ''}
+              </p>
+            )}
           </div>
 
           {!resultsOpen && runs.length > 0 && (
@@ -1163,6 +1304,7 @@ export function DatasetEditor() {
                     onCount={isCode ? undefined : () => void countRows()}
                     onRefresh={() => runIt()}
                     canRun={canRun}
+                    dialect={kind}
                   />
                 )}
               </div>
@@ -1174,6 +1316,7 @@ export function DatasetEditor() {
             </div>
           )}
         </main>
+        )}
       </div>
     </>,
   );
@@ -1233,8 +1376,26 @@ function ResultsPanel({
   onCount,
   onRefresh,
   canRun,
+  plain,
+  filtered: isFiltered,
+  columns,
+  onFilterAt,
+  onTest,
+  onHide,
+  dialect = 'local',
 }: {
   result: SqlResult;
+  /** Just the rows: no SQL filter bar, no other ways to show them, no run details. */
+  plain?: boolean;
+  /** Filters are on, so no rows may simply mean none match. */
+  filtered?: boolean;
+  /** What is known of the columns, beyond the run's own types. */
+  columns?: Col[];
+  onFilterAt?(at: FilterAt): void;
+  onTest?(t: Test): void;
+  onHide?(name: string): void;
+  /** Whose SQL the filter bar takes. */
+  dialect?: string;
   at?: number;
   running: boolean;
   /** The filter on the rows (a SQL condition) and how to change it. */
@@ -1253,12 +1414,7 @@ function ResultsPanel({
   const [view, setView] = useState<ResultView>('grid');
   const [sort, setSort] = useState<{ col: string; dir: 1 | -1 } | null>(null);
   const [rec, setRec] = useState(0);
-  const [pop, setPop] = useState<{
-    name: string;
-    kind: ColumnKind;
-    left: number;
-    top: number;
-  } | null>(null);
+  const [pop, setPop] = useState<FilterAt | null>(null);
   const [menu, setMenu] = useState<MenuTarget | null>(null);
   const cols = result.columns;
   const rows = useMemo(() => {
@@ -1278,7 +1434,9 @@ function ResultsPanel({
       });
     return out;
   }, [result.rows, sort]);
-  const kinds = cols.map((c) => columnKind(c.name, c.type));
+  const kinds = cols.map((c) => columns?.find((k) => k.name === c.name)?.kind ?? columnKind(c.name, c.type, plain ? result.rows.slice(0, 50).map((r) => r[c.name]) : undefined));
+  const colOf = (name: string): Col =>
+    columns?.find((c) => c.name === name) ?? { name, type: cols.find((c) => c.name === name)?.type ?? '', kind: kinds[cols.findIndex((c) => c.name === name)] ?? 'text' };
   /** A condition from the menus joins the filter with `and`. */
   const addCondition = (cond: string) =>
     onFilter(where?.trim() ? `(${where.trim()}) and ${cond}` : cond);
@@ -1300,8 +1458,8 @@ function ResultsPanel({
   };
   const record = rows[Math.min(rec, Math.max(rows.length - 1, 0))];
   return (
-    <div className="flex min-h-0 flex-1 border border-zinc-200 bg-snow">
-      <div
+    <div className={cx('flex min-h-0 flex-1 bg-snow', !plain && 'border border-zinc-200')}>
+      {!plain && <div
         role="tablist"
         aria-orientation="vertical"
         aria-label="Show the rows as"
@@ -1332,14 +1490,14 @@ function ResultsPanel({
             <span className="[writing-mode:vertical-rl] rotate-180">{label}</span>
           </button>
         ))}
-      </div>
+      </div>}
       <div className="flex min-w-0 flex-1 flex-col">
-        <FilterBar
+        {!plain && <FilterBar
           value={where ?? ''}
           columns={cols.map((c) => c.name)}
           disabled={running}
           onApply={(e) => (setRec(0), onFilter(e))}
-        />
+        />}
         <div
           className="min-h-24 flex-1 overflow-auto"
           onScroll={(e) => {
@@ -1398,12 +1556,12 @@ function ResultsPanel({
                                 <ArrowDown className="ms-auto size-3.5" />
                               ))}
                           </button>
-                          <ColumnFilterButton
-                            name={c.name}
-                            onOpen={(left, top) =>
-                              setPop({ name: c.name, kind: kinds[i]!, left, top })
-                            }
-                          />
+                          {(!plain || onFilterAt) && (
+                            <ColumnFilterButton
+                              name={c.name}
+                              onOpen={(left, top) => (onFilterAt ?? setPop)({ name: c.name, fixed: true, left, top })}
+                            />
+                          )}
                         </div>
                       </th>
                     );
@@ -1515,10 +1673,23 @@ function ResultsPanel({
           ) : null}
           {!rows.length && cols.length > 0 && (
             <p className="p-4 text-center text-xs text-zinc-500">
-              {where ? 'No row matches the filter.' : 'No rows.'}
+              {where || isFiltered ? 'No row matches the filters.' : 'No rows.'}
             </p>
           )}
         </div>
+        {plain ? (
+          <div className="flex h-9 shrink-0 items-center gap-2 border-t border-zinc-200 px-3 text-xs text-zinc-500">
+            <span>
+              {result.truncated
+                ? `First ${result.rows.length.toLocaleString()} rows${result.rows.length < DRAW ? '. Scroll down for more' : ''}`
+                : `${result.rows.length.toLocaleString()} row${result.rows.length === 1 ? '' : 's'}${result.rows.length > DRAW ? `, the first ${DRAW.toLocaleString()} shown` : ''}`}
+            </span>
+            {running && <Spinner />}
+            <button type="button" disabled={!rows.length} onClick={exportCsv} className="ms-auto inline-flex items-center gap-1.5 font-medium text-zinc-700 hover:text-ink disabled:opacity-40">
+              <Download className="size-3.5" /> Export
+            </button>
+          </div>
+        ) : (
         <div className="flex shrink-0 flex-wrap items-center gap-x-1 gap-y-1 border-t border-zinc-200 bg-zinc-50 px-2 py-1 text-xs text-zinc-600">
           <FootTool
             label="Refresh"
@@ -1593,24 +1764,20 @@ function ResultsPanel({
               : ''}
           </span>
         </div>
+        )}
       </div>
-      {pop && <ColumnFilterPop {...pop} onApply={addCondition} onClose={() => setPop(null)} />}
+      {pop && <FilterPop at={pop} columns={cols.map((c) => colOf(c.name))} rows={result.rows} onApply={(t) => addCondition(condition(dialect, t))} onClose={() => setPop(null)} />}
       {menu && (
-        <CellMenu
-          at={menu}
-          onClose={() => setMenu(null)}
+        <RowMenu
+          x={menu.x}
+          y={menu.y}
+          column={colOf(menu.name)}
+          cell={menu.cell}
           onSort={(dir) => setSort({ col: menu.name, dir })}
-          onFilterBy={() =>
-            setPop({
-              name: menu.name,
-              kind: menu.kind,
-              left: Math.min(menu.x, window.innerWidth - 270),
-              top: menu.y,
-            })
-          }
-          onAdd={addCondition}
-          onClear={() => (setSort(null), where && onFilter(''))}
-          canClear={!!sort || !!where}
+          onFilter={plain && !onFilterAt ? undefined : () => (onFilterAt ?? setPop)({ name: menu.name, fixed: true, left: menu.x, top: menu.y })}
+          onTest={plain ? onTest : (t) => addCondition(condition(dialect, t))}
+          onHide={onHide && (() => onHide(menu.name))}
+          onClose={() => setMenu(null)}
         />
       )}
     </div>
@@ -1796,11 +1963,11 @@ function ParametersPane({
   return (
     <div className="space-y-3 p-3">
       <p className="text-xs text-zinc-500">
-        A value the query or code takes. Write{' '}
+        A value a viewer picks on a dashboard, such as a date or a district. Write{' '}
         <code className="bg-zinc-100 px-1">
           {draft.mode === 'local' && draft.lang !== 'sql' ? use : ':name'}
         </code>{' '}
-        where it goes{draft.mode === 'local' && draft.lang !== 'sql' ? '' : ' and it is added here by itself'}. A dashboard can connect a filter to it.
+        where it goes{draft.mode === 'local' && draft.lang !== 'sql' ? '' : ' and it is added here by itself'}.
       </p>
       <Button
         className="w-full"
@@ -1809,7 +1976,7 @@ function ParametersPane({
           setEditing({ index: null, param: { name: '', label: '', type: 'text', default: '' } })
         }
       >
-        Add a parameter
+        Add a viewer filter
       </Button>
       {list.length > 0 && (
         <ul className="divide-y divide-zinc-100 border border-zinc-200 bg-snow">
@@ -1834,7 +2001,7 @@ function ParametersPane({
                       <title>Added by hand</title>
                     </PenLine>
                   )}
-                  <span className="truncate">{p.label || p.name || 'Unnamed parameter'}</span>
+                  <span className="truncate">{p.label || p.name || 'Unnamed filter'}</span>
                 </span>
                 <span className="block truncate font-mono text-xs text-zinc-500">
                   {p.name
@@ -1848,7 +2015,7 @@ function ParametersPane({
               </button>
               <button
                 type="button"
-                aria-label={`Edit ${p.name || 'parameter'}`}
+                aria-label={`Edit ${p.name || 'filter'}`}
                 onClick={() => setEditing({ index: i, param: p })}
                 className="p-1.5 text-zinc-500 hover:text-ink"
               >
@@ -1856,11 +2023,11 @@ function ParametersPane({
               </button>
               <button
                 type="button"
-                aria-label={`Remove ${p.name || 'parameter'}`}
+                aria-label={`Remove ${p.name || 'filter'}`}
                 className="p-1.5 text-zinc-500 hover:text-red-700"
                 onClick={async () =>
                   (await confirmDialog(
-                    `Delete the parameter “${p.label || p.name || 'Unnamed parameter'}”? A query that uses it will stop working.`,
+                    `Delete the viewer filter “${p.label || p.name || 'Unnamed filter'}”? A query that uses it will stop working.`,
                   )) && onChange({ parameters: list.filter((_, j) => j !== i) })
                 }
               >
@@ -1869,20 +2036,6 @@ function ParametersPane({
             </li>
           ))}
         </ul>
-      )}
-      {draft.mode !== 'connection' && (
-        <SwitchField
-          label="Run again for each value a viewer picks"
-          description="By default the query runs once and a dashboard filters the stored rows. Turn this on when the data is too large to store whole, or comes from a live database: each value a viewer picks runs the query, and the result is kept for a while."
-          checked={draft.runPerViewer}
-          onChange={(v) => onChange({ runPerViewer: v })}
-        />
-      )}
-      {draft.mode !== 'connection' && draft.runPerViewer && (
-        <p className="text-xs text-zinc-500">
-          Only a limited number of different values run at a time, and each run keeps up to 20,000
-          rows.
-        </p>
       )}
       {editing && (
         <ParameterDialog
@@ -1915,15 +2068,16 @@ function ParameterDialog({
   const [p, setP] = useState(initial);
   const [tried, setTried] = useState(false);
   const problem = !p.name
-    ? 'Give the parameter a name'
+    ? 'Give the filter a name'
     : others.includes(p.name)
-      ? 'Another parameter already has this name'
+      ? 'Another filter already has this name'
       : undefined;
   return (
     <Dialog
       open
+      expanded
       onClose={onClose}
-      title={isNew ? 'Add a parameter' : 'Edit the parameter'}
+      title={isNew ? 'Add a viewer filter' : 'Edit the viewer filter'}
       footer={
         <Button
           onClick={() => (problem ? setTried(true) : onSave({ ...p, label: p.label.trim() }))}
@@ -1932,75 +2086,37 @@ function ParameterDialog({
         </Button>
       }
     >
-      <div className="space-y-4">
-        <label className="block">
-          <span className="block text-xs font-medium text-zinc-600">Label</span>
-          <span className="mb-1 block text-xs text-zinc-500">What a viewer sees</span>
-          <Input
-            aria-label="Label"
-            autoFocus
-            placeholder="From date"
-            value={p.label}
-            onChange={(e) => setP({ ...p, label: e.target.value })}
-          />
-        </label>
-        <label className="block">
-          <span className="block text-xs font-medium text-zinc-600">Name in the query</span>
-          <span className="mb-1 block text-xs text-zinc-500">How the query refers to it</span>
-          <Input
-            aria-label="Name in the query"
-            className="font-mono"
-            placeholder="from_date"
-            aria-invalid={tried && !!problem ? true : undefined}
-            value={p.name}
-            onChange={(e) => setP({ ...p, name: snake(e.target.value) })}
-          />
+      <div className="@container space-y-5">
+        <SettingRow title="Label" help="What a viewer sees">
+          <Input aria-label="Label" icon={Type} autoFocus placeholder="From date" value={p.label} onChange={(e) => setP({ ...p, label: e.target.value })} />
+        </SettingRow>
+        <SettingRow title="Name in the query" required help="How the query refers to it">
+          <Input aria-label="Name in the query" icon={Hash} className="font-mono" placeholder="from_date" aria-invalid={tried && !!problem ? true : undefined} value={p.name} onChange={(e) => setP({ ...p, name: snake(e.target.value) })} />
           {tried && problem && (
-            <span role="alert" className="mt-1 block text-xs text-red-700">
+            <p role="alert" className="mt-1 text-xs text-red-700">
               {problem}
-            </span>
+            </p>
           )}
-        </label>
-        <div>
-          <span className="block text-xs font-medium text-zinc-600">Type</span>
-          <span className="mb-1 block text-xs text-zinc-500">What kind of value it is</span>
-          <Listbox
+        </SettingRow>
+        <SettingRow title="Type" help="What kind of value it is">
+          <ChoiceSelect<DatasetParam['type']>
             label="Type"
             value={p.type}
-            onChange={(v) =>
-              setP({
-                ...p,
-                type: v as DatasetParam['type'],
-                default: '',
-                ...(v === 'text' && { compare: undefined }),
-              })
-            }
-            options={PARAM_TYPES.map((t) => ({
-              value: t,
-              label: { text: 'Text', number: 'Number', date: 'Date' }[t],
-              icon: { text: Type, number: Hash, date: CalendarClock }[t],
-            }))}
+            onChange={(v) => setP({ ...p, type: v, default: '', ...(v === 'text' && { compare: undefined }) })}
+            options={{
+              text: { label: 'Text', text: 'Words or a short value', icon: Type },
+              number: { label: 'Number', text: 'A number, like 12.5', icon: Hash },
+              date: { label: 'Date', text: 'A calendar date', icon: CalendarClock },
+            }}
           />
-        </div>
-        <div>
-          <span className="block text-xs font-medium text-zinc-600">Default</span>
-          <span className="mb-1 block text-xs text-zinc-500">Used when nobody picks one</span>
+        </SettingRow>
+        <SettingRow title="Default" help="Used when nobody picks one">
           {p.type === 'date' ? (
-            <DatePicker
-              aria-label="Default"
-              accent={project.color}
-              value={p.default}
-              onChange={(v) => setP({ ...p, default: v })}
-            />
+            <DatePicker aria-label="Default" accent={project.color} value={p.default} onChange={(v) => setP({ ...p, default: v })} />
           ) : (
-            <Input
-              aria-label="Default"
-              type={p.type === 'number' ? 'number' : 'text'}
-              value={p.default}
-              onChange={(e) => setP({ ...p, default: e.target.value })}
-            />
+            <Input aria-label="Default" icon={p.type === 'number' ? Hash : Type} placeholder={p.type === 'number' ? 'e.g. 100' : 'No default'} type={p.type === 'number' ? 'number' : 'text'} value={p.default} onChange={(e) => setP({ ...p, default: e.target.value })} />
           )}
-        </div>
+        </SettingRow>
       </div>
     </Dialog>
   );
@@ -2181,94 +2297,97 @@ const ICON = {
   connection: Globe,
 } as const;
 
-/** Name and language of the dataset. The name is unique within the project. */
-function SettingsDialog({
-  open,
-  onClose,
-  onDone,
-  draft,
-  isNew,
-  taken,
-  onName,
-  onLang,
-  onChange,
-  usedBy,
-}: {
-  open: boolean;
-  onClose(): void;
-  /** The footer button, when it does something other than close. */
-  onDone?(): void;
-  draft: Draft;
-  isNew: boolean;
-  taken: boolean;
-  onName(v: string): void;
-  onLang(l: Lang): void;
-  onChange(p: Partial<Draft>): void;
-  usedBy: string[] | null;
-}) {
-  const empty = !draft.name.trim();
+/** Which column is the date that dashboard periods use. */
+function DateColumn({ columns, rows, value, onChange }: { columns: { name: string; type: string }[]; rows: Record<string, unknown>[]; value: string | null; onChange(v: string | null): void }) {
+  const list = columns.map((c) => ({ ...c, kind: columnKind(c.name, c.type, rows.slice(0, 50).map((r) => r[c.name])) }));
+  const dates = list.filter((c) => c.kind === 'date');
+  // With no date among them (code often returns plain text), any column can be chosen.
+  const names = (dates.length ? dates : list).map((c) => c.name);
+  if (value && !names.includes(value)) names.unshift(value);
+  const gone = !!value && columns.length > 0 && !columns.some((c) => c.name === value);
   return (
-    <Dialog
-      open={open}
-      onClose={onClose}
-      title={isNew ? 'New dataset' : 'Dataset settings'}
-      footer={
-        <Button disabled={empty || taken} onClick={onDone ?? onClose}>
-          {isNew ? 'Continue' : 'Done'}
-        </Button>
-      }
-    >
-      <div className="space-y-4">
-        <Field
-          label="Name"
-          intro="Unique within the project"
-          error={taken ? 'Another dataset already has this name.' : undefined}
-          required
-        >
-          <Input
-            autoFocus
-            value={draft.name}
-            onChange={(e) => onName(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && !empty && !taken && onClose()}
-          />
-        </Field>
-        {draft.mode === 'local' && (
-          <Field label="Language" intro={LANGS.find((l) => l.id === draft.lang)?.about}>
-            <Select
-              aria-label="Language"
-              value={draft.lang}
-              onChange={(e) => onLang(e.target.value as Lang)}
-            >
-              {LANGS.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.label}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        )}
-        <Field label="Description" intro="What the rows are, for the people who build dashboards">
-          <Textarea
-            value={draft.description}
-            onChange={(e) => onChange({ description: e.target.value })}
-            className="min-h-20"
-          />
-        </Field>
-        {draft.mode !== 'connection' && (
-          <Field label="Expected refresh every" intro="Drives the freshness badge. Empty for none">
-            <DurationInput
-              value={draft.freshness}
-              onChange={(freshness) => onChange({ freshness })}
-            />
-          </Field>
-        )}
-        {!!usedBy?.length && (
-          <Field label="Used by" intro="Dashboards with a widget on this dataset">
-            <p className="text-sm text-zinc-700">{usedBy.join(', ')}</p>
-          </Field>
+    <Field label="Date column" intro="Dashboard periods and charts over time use it" error={gone ? 'The rows no longer have this column.' : undefined}>
+      <Listbox
+        searchable={names.length > 8}
+        label="Date column"
+        value={value ?? ''}
+        onChange={(v) => onChange(v || null)}
+        options={[{ value: '', label: 'None' }, ...names.map((n) => ({ value: n, label: n }))]}
+        trigger={bigTrigger(CalendarClock, value ?? 'None', value ? 'Periods filter by this date' : 'Periods do not filter this dataset')}
+      />
+    </Field>
+  );
+}
+
+/** Where the rows live, when they were last read, and when they count as old. */
+function RefreshPane({
+  draft,
+  from,
+  existing,
+  dirty,
+  busy,
+  error,
+  onRefresh,
+  onChange,
+}: {
+  draft: Draft;
+  from?: string;
+  existing?: DatasetDto;
+  dirty: boolean;
+  busy: boolean;
+  error: unknown;
+  onRefresh(): void;
+  onChange(p: Partial<Draft>): void;
+}) {
+  if (draft.mode === 'connection')
+    return (
+        <div className="flex items-start gap-3 border border-zinc-300 px-3 py-2.5">
+          <Database className="mt-0.5 size-5 shrink-0 text-zinc-500" aria-hidden />
+          <div>
+            <p className="text-sm font-medium">Live from {from ?? 'the database'}</p>
+            <p className="text-xs text-zinc-500">Dashboards query the database when they are opened. Nothing is stored here, so there is nothing to refresh.</p>
+          </div>
+        </div>
+    );
+  return (
+    <div className="space-y-4">
+      <ErrorNotice error={error} />
+      <div className="border border-zinc-300">
+        <div className="flex items-start gap-3 px-3 py-2.5">
+          <Rows3 className="mt-0.5 size-5 shrink-0 text-zinc-500" aria-hidden />
+          <div>
+            <p className="text-sm font-medium">Stored copy</p>
+            <p className="text-xs text-zinc-500">
+              {existing?.lastMaterialisedAt
+                ? `${existing.rowCount.toLocaleString()} rows, updated ${relTime(existing.lastMaterialisedAt)}. `
+                : 'No rows yet. '}
+              Dashboards read this copy. It changes when you save or refresh it, not by itself.
+            </p>
+            {existing?.refreshError && <p className="mt-1 text-xs text-red-700">The last refresh failed: {existing.refreshError}</p>}
+          </div>
+        </div>
+        {existing && (
+          <div className="border-t border-zinc-200 p-2">
+            <Button variant="secondary" size="sm" className="w-full" icon={RefreshCw} loading={busy} disabled={dirty} title={dirty ? 'Save your changes first' : undefined} onClick={onRefresh}>
+              Refresh now
+            </Button>
+          </div>
         )}
       </div>
-    </Dialog>
+      <Field label="Show as stale after" intro="Marks the dataset as old on dashboards. It does not refresh it. Empty for never">
+        <DurationInput value={draft.freshness} onChange={(freshness) => onChange({ freshness })} />
+      </Field>
+      {(draft.parameters.length > 0 || draft.runPerViewer) && (
+        <div className="space-y-2 border-t border-zinc-200 pt-4">
+          <SwitchField
+            label="Run again for each value a viewer picks"
+            description="Off, viewers filter the stored copy. Turn it on when the data is too large to store whole: each pick runs the query, up to 20,000 rows, and the result is kept for a while."
+            checked={draft.runPerViewer}
+            onChange={(v) => onChange({ runPerViewer: v })}
+          />
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -2962,8 +3081,9 @@ function HistoryDialog({
         ['Language', langOf(v.source), langOf(current)],
         ['Sources', inputsOf(v.source) || 'None', inputsOf(current) || 'None'],
         ['Description', v.description || 'None', draft.description || 'None'],
+        ['Date column', v.settings.timeColumn ?? 'None', draft.timeColumn ?? 'None'],
         [
-          'Expected refresh',
+          'Stale after',
           formatMinutes(v.freshnessMinutes),
           formatMinutes(toMinutes(draft.freshness)),
         ],
@@ -3212,96 +3332,6 @@ function FilterBar({
   );
 }
 
-type Op = string;
-const OPERATORS: Record<ColumnKind, [Op, string][]> = {
-  text: [
-    ['=', 'equals'],
-    ['<>', 'is not'],
-    ['contains', 'contains'],
-    ['notcontains', 'does not contain'],
-    ['starts', 'starts with'],
-    ['ends', 'ends with'],
-    ['like', 'like (use %)'],
-    ['notlike', 'not like (use %)'],
-    ['in', 'is one of (a, b, c)'],
-    ['notin', 'is none of (a, b, c)'],
-    ['null', 'is empty'],
-    ['notnull', 'is not empty'],
-  ],
-  number: [
-    ['=', '='],
-    ['<>', '≠'],
-    ['>', '>'],
-    ['>=', '≥'],
-    ['<', '<'],
-    ['<=', '≤'],
-    ['between', 'between'],
-    ['in', 'is one of (1, 2, 3)'],
-    ['notin', 'is none of (1, 2, 3)'],
-    ['null', 'is empty'],
-    ['notnull', 'is not empty'],
-  ],
-  date: [
-    ['=', 'on'],
-    ['<>', 'not on'],
-    ['>', 'after'],
-    ['>=', 'on or after'],
-    ['<', 'before'],
-    ['<=', 'on or before'],
-    ['between', 'between'],
-    ['null', 'is empty'],
-    ['notnull', 'is not empty'],
-  ],
-  flag: [
-    ['=', 'is'],
-    ['null', 'is empty'],
-    ['notnull', 'is not empty'],
-  ],
-};
-
-const lit = (v: string) => `'${v.replaceAll("'", "''")}'`;
-/** A value as SQL: numbers as they are, anything else in quotes. */
-const sqlValue = (kind: ColumnKind, v: string) =>
-  kind === 'number' && v.trim() !== '' && Number.isFinite(Number(v)) ? v.trim() : lit(v);
-
-/** The SQL condition for one test on a column. */
-function conditionOf(name: string, kind: ColumnKind, op: Op, val: string, val2 = ''): string {
-  const col = ident(name);
-  switch (op) {
-    case 'null':
-      return `${col} is null`;
-    case 'notnull':
-      return `${col} is not null`;
-    case 'contains':
-      return `${col} ilike ${lit(`%${val}%`)}`;
-    case 'notcontains':
-      return `${col} not ilike ${lit(`%${val}%`)}`;
-    case 'starts':
-      return `${col} ilike ${lit(`${val}%`)}`;
-    case 'ends':
-      return `${col} ilike ${lit(`%${val}`)}`;
-    case 'like':
-      return `${col} ilike ${lit(val)}`;
-    case 'notlike':
-      return `${col} not ilike ${lit(val)}`;
-    case 'in':
-    case 'notin': {
-      const list = val
-        .split(',')
-        .map((x) => x.trim())
-        .filter(Boolean)
-        .map((x) => sqlValue(kind, x));
-      return `${col} ${op === 'notin' ? 'not ' : ''}in (${list.join(', ')})`;
-    }
-    case 'between':
-      return `${col} between ${sqlValue(kind, val)} and ${sqlValue(kind, val2)}`;
-    default:
-      if (kind === 'flag')
-        return `${col} ${op} ${/^(true|yes|1)$/i.test(val) || val === '' ? 'true' : 'false'}`;
-      return `${col} ${op} ${sqlValue(kind, val)}`;
-  }
-}
-
 /** The funnel in a column heading. */
 function ColumnFilterButton({
   name,
@@ -3326,120 +3356,6 @@ function ColumnFilterButton({
   );
 }
 
-/** What gets a window of its own outside the editor still wears the project's colour. */
-const brandVars = (color: string) =>
-  ({ '--brand-600': color, '--brand-contrast': contrastOn(color) }) as React.CSSProperties;
-
-/** Pick a test and a value for one column, and it is added to the filter. */
-function ColumnFilterPop({
-  name,
-  kind,
-  left,
-  top,
-  onApply,
-  onClose,
-}: {
-  name: string;
-  kind: ColumnKind;
-  left: number;
-  top: number;
-  onApply(condition: string): void;
-  onClose(): void;
-}) {
-  const { project } = useProject();
-  const [op, setOp] = useState<Op>(OPERATORS[kind][0]![0]);
-  const [val, setVal] = useState('');
-  const [val2, setVal2] = useState('');
-  const noValue = op === 'null' || op === 'notnull';
-  const input =
-    kind === 'date' && op !== 'in'
-      ? 'date'
-      : kind === 'number' && op !== 'in' && op !== 'notin'
-        ? 'number'
-        : 'text';
-  const apply = () => {
-    if (!noValue && kind !== 'flag' && (!val.trim() || (op === 'between' && !val2.trim()))) return;
-    onApply(conditionOf(name, kind, op, val, val2));
-    onClose();
-  };
-  const field = 'h-8 w-full border border-zinc-300 bg-snow px-2 text-sm';
-  return createPortal(
-    <div
-      className="brand-scope fixed inset-0 z-[60]"
-      style={brandVars(project.color)}
-      onMouseDown={onClose}
-    >
-      <div
-        role="dialog"
-        aria-label={`Filter ${name}`}
-        style={{ left, top }}
-        className="fixed w-64 space-y-2 border border-zinc-300 bg-snow p-3 shadow-lg"
-        onMouseDown={(e) => e.stopPropagation()}
-      >
-        <div className="truncate font-mono text-xs text-zinc-600">{name}</div>
-        <select
-          aria-label="Test"
-          value={op}
-          onChange={(e) => setOp(e.target.value)}
-          className={field}
-        >
-          {OPERATORS[kind].map(([id, label]) => (
-            <option key={id} value={id}>
-              {label}
-            </option>
-          ))}
-        </select>
-        {!noValue &&
-          (kind === 'flag' ? (
-            <select
-              aria-label="Value"
-              value={val || 'true'}
-              onChange={(e) => setVal(e.target.value)}
-              className={field}
-            >
-              <option value="true">Yes</option>
-              <option value="false">No</option>
-            </select>
-          ) : (
-            <>
-              <input
-                autoFocus
-                aria-label="Value"
-                type={input}
-                step="any"
-                value={val}
-                onChange={(e) => setVal(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && apply()}
-                className={field}
-              />
-              {op === 'between' && (
-                <input
-                  aria-label="Up to"
-                  type={input}
-                  step="any"
-                  placeholder="and"
-                  value={val2}
-                  onChange={(e) => setVal2(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && apply()}
-                  className={field}
-                />
-              )}
-            </>
-          ))}
-        <div className="flex justify-end gap-2">
-          <Button size="sm" variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button size="sm" onClick={apply}>
-            Filter
-          </Button>
-        </div>
-      </div>
-    </div>,
-    document.body,
-  );
-}
-
 type MenuTarget = {
   x: number;
   y: number;
@@ -3447,162 +3363,6 @@ type MenuTarget = {
   kind: ColumnKind;
   cell?: { value: unknown };
 };
-
-/** The right-click menu of a cell or a column heading, as in a database tool: order, filter by this value, copy. */
-function CellMenu({
-  at,
-  onClose,
-  onSort,
-  onFilterBy,
-  onAdd,
-  onClear,
-  canClear,
-}: {
-  at: MenuTarget;
-  onClose(): void;
-  onSort(dir: 1 | -1): void;
-  onFilterBy(): void;
-  onAdd(condition: string): void;
-  onClear(): void;
-  canClear: boolean;
-}) {
-  const { project } = useProject();
-  const { name, kind, cell } = at;
-  const empty = cell && (cell.value === null || cell.value === undefined || cell.value === '');
-  const text =
-    cell && !empty
-      ? typeof cell.value === 'object'
-        ? JSON.stringify(cell.value)
-        : String(cell.value)
-      : '';
-  const tests: [string, Op][] =
-    kind === 'text'
-      ? [
-          ['=', '='],
-          ['<>', '<>'],
-          ['>', '>'],
-          ['<', '<'],
-          ['LIKE', 'contains'],
-          ['ILIKE', 'like'],
-        ]
-      : kind === 'flag'
-        ? [
-            ['=', '='],
-            ['<>', '<>'],
-          ]
-        : [
-            ['=', '='],
-            ['<>', '<>'],
-            ['>', '>'],
-            ['>=', '>='],
-            ['<', '<'],
-            ['<=', '<='],
-          ];
-  const cellValueSql = (v: string) =>
-    kind === 'flag' ? (/^(true|yes|1)$/i.test(v) ? 'true' : 'false') : sqlValue(kind, v);
-  const condition = (op: Op) =>
-    op === 'contains'
-      ? `${ident(name)} like ${lit(`%${text}%`)}`
-      : op === 'like'
-        ? `${ident(name)} ilike ${lit(text)}`
-        : `${ident(name)} ${op} ${cellValueSql(text)}`;
-  const left = at.x > window.innerWidth - 560;
-  const item =
-    'flex w-full items-center gap-2 px-3 py-1.5 text-start text-sm hover:bg-zinc-100 disabled:opacity-40 disabled:hover:bg-transparent';
-  const run = (fn: () => void) => () => (onClose(), fn());
-  return createPortal(
-    <div
-      className="brand-scope fixed inset-0 z-[60]"
-      style={brandVars(project.color)}
-      onMouseDown={onClose}
-      onContextMenu={(e) => (e.preventDefault(), onClose())}
-    >
-      <div
-        role="menu"
-        style={{
-          left: Math.min(at.x, window.innerWidth - 300),
-          top: Math.min(at.y, window.innerHeight - 340),
-        }}
-        className="fixed w-72 border border-zinc-300 bg-snow py-1 shadow-lg"
-        onMouseDown={(e) => e.stopPropagation()}
-      >
-        <button role="menuitem" className={item} onClick={run(() => onSort(1))}>
-          <ArrowUp className="size-4 text-accent-700" /> Order by{' '}
-          <span className="truncate font-mono text-[13px]">{name}</span> ASC
-        </button>
-        <button role="menuitem" className={item} onClick={run(() => onSort(-1))}>
-          <ArrowDown className="size-4 text-accent-700" /> Order by{' '}
-          <span className="truncate font-mono text-[13px]">{name}</span> DESC
-        </button>
-        <button role="menuitem" className={item} onClick={run(onFilterBy)}>
-          <Filter className="size-4 text-accent-700" /> Filter by value…
-        </button>
-        <div className="my-1 border-t border-zinc-200" />
-        {cell && !empty && (
-          <div className="group/sub relative">
-            <button role="menuitem" aria-haspopup="menu" className={item}>
-              <Filter className="size-4 text-accent-700" /> Cell value
-              <ChevronRight className="ms-auto size-4 text-zinc-400" />
-            </button>
-            <div
-              role="menu"
-              className={cx(
-                'invisible absolute top-0 w-80 border border-zinc-300 bg-snow py-1 shadow-lg group-hover/sub:visible group-focus-within/sub:visible',
-                left ? 'end-full' : 'start-full',
-              )}
-            >
-              {tests.map(([label, op]) => {
-                const sql = condition(op);
-                return (
-                  <button
-                    key={label}
-                    role="menuitem"
-                    className={item}
-                    onClick={run(() => onAdd(sql))}
-                    title={sql}
-                  >
-                    <Filter className="size-4 shrink-0 text-accent-700" />
-                    <span className="truncate font-mono text-[13px]">{sql}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-        <button
-          role="menuitem"
-          className={item}
-          onClick={run(() => onAdd(conditionOf(name, kind, 'null', '')))}
-        >
-          <Filter className="size-4 text-accent-700" />{' '}
-          <span className="truncate font-mono text-[13px]">{name} IS NULL</span>
-        </button>
-        <button
-          role="menuitem"
-          className={item}
-          onClick={run(() => onAdd(conditionOf(name, kind, 'notnull', '')))}
-        >
-          <Filter className="size-4 text-accent-700" />{' '}
-          <span className="truncate font-mono text-[13px]">{name} IS NOT NULL</span>
-        </button>
-        <div className="my-1 border-t border-zinc-200" />
-        {cell && !empty && (
-          <button
-            role="menuitem"
-            className={item}
-            onClick={run(() => void navigator.clipboard.writeText(text))}
-          >
-            <Copy className="size-4 text-zinc-500" /> Copy value
-          </button>
-        )}
-        <button role="menuitem" className={item} disabled={!canClear} onClick={run(onClear)}>
-          <X className="size-4 text-zinc-500" /> Remove all filters and ordering
-        </button>
-      </div>
-    </div>,
-    document.body,
-  );
-}
 
 /** A query that failed, as the database itself reported it: its own words, its code, and the spot in the SQL it points at. */
 function QueryError({ error }: { error: unknown }) {

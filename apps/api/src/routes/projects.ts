@@ -47,6 +47,11 @@ import {
   FormLinkDto,
   FormLinkInput,
   WorkComment,
+  WorkCommentEdit,
+  WorkFileDto,
+  WorkLinkInput,
+  WorkReaction,
+  WORK_FILE_MAX_BYTES,
   WorkDetailDto,
   WorkItemInput,
   WorkItemUpdate,
@@ -507,8 +512,8 @@ export const projectRoutes: FastifyPluginAsyncZod<AuthDeps> = async (app, deps) 
   );
   app.get(
     '/tenants/:tenantId/projects/:project/search',
-    { schema: { params: P, querystring: z.object({ q: z.string().max(100) }), response: { 200: z.array(SearchHit) } } },
-    (req) => s.explore.search(actorOf(req), req.params.tenantId, req.params.project, req.query.q),
+    { schema: { params: P, querystring: z.object({ q: z.string().max(100).default(''), type: z.string().max(63).optional() }), response: { 200: z.array(SearchHit) } } },
+    (req) => s.explore.search(actorOf(req), req.params.tenantId, req.params.project, req.query.q, req.query.type),
   );
   app.get('/tenants/:tenantId/projects/:project/overlays', { schema: { params: P, response: Overlays } }, (req) =>
     s.explore.overlays(actorOf(req), req.params.tenantId, req.params.project),
@@ -541,6 +546,7 @@ export const projectRoutes: FastifyPluginAsyncZod<AuthDeps> = async (app, deps) 
   );
   // ----- work: tickets, tasks, visits, maintenance -----
   const WorkId = P.extend({ id: z.uuid() });
+  const WorkEvent = WorkId.extend({ eventId: z.uuid() });
   const WorkTypeKey = P.extend({ key: z.string().min(1).max(63) });
   app.get('/tenants/:tenantId/projects/:project/work/types', { schema: { params: P, response: { 200: z.array(WorkTypeDto) } } }, (req) => s.work.types(actorOf(req), req.params.tenantId, req.params.project));
   app.post('/tenants/:tenantId/projects/:project/work/types', { schema: { params: P, body: WorkTypeInput, response: { 200: z.array(WorkTypeDto) } } }, (req) => s.work.saveType(actorOf(req), req.params.tenantId, req.params.project, req.body));
@@ -558,6 +564,37 @@ export const projectRoutes: FastifyPluginAsyncZod<AuthDeps> = async (app, deps) 
   app.get('/tenants/:tenantId/projects/:project/work/:id', { schema: { params: WorkId, response: { 200: WorkDetailDto } } }, (req) => s.work.get(actorOf(req), req.params.tenantId, req.params.project, req.params.id));
   app.patch('/tenants/:tenantId/projects/:project/work/:id', { schema: { params: WorkId, body: WorkItemUpdate, response: { 200: WorkDetailDto } } }, (req) => s.work.update(actorOf(req), req.params.tenantId, req.params.project, req.params.id, req.body));
   app.post('/tenants/:tenantId/projects/:project/work/:id/comments', { schema: { params: WorkId, body: WorkComment, response: { 200: WorkDetailDto } } }, (req) => s.work.comment(actorOf(req), req.params.tenantId, req.params.project, req.params.id, req.body));
+  app.post('/tenants/:tenantId/projects/:project/work/:id/links', { schema: { params: WorkId, body: WorkLinkInput, response: { 200: WorkDetailDto } } }, (req) =>
+    s.work.link(actorOf(req), req.params.tenantId, req.params.project, req.params.id, req.body),
+  );
+  app.delete('/tenants/:tenantId/projects/:project/work/:id/links/:linkId', { schema: { params: WorkId.extend({ linkId: z.uuid() }), response: { 200: WorkDetailDto } } }, (req) =>
+    s.work.unlink(actorOf(req), req.params.tenantId, req.params.project, req.params.id, req.params.linkId),
+  );
+  app.patch('/tenants/:tenantId/projects/:project/work/:id/comments/:eventId', { schema: { params: WorkEvent, body: WorkCommentEdit, response: { 200: WorkDetailDto } } }, (req) =>
+    s.work.editComment(actorOf(req), req.params.tenantId, req.params.project, req.params.id, req.params.eventId, req.body.body),
+  );
+  app.post('/tenants/:tenantId/projects/:project/work/:id/comments/:eventId/reactions', { schema: { params: WorkEvent, body: WorkReaction, response: { 200: WorkDetailDto } } }, (req) =>
+    s.work.react(actorOf(req), req.params.tenantId, req.params.project, req.params.id, req.params.eventId, req.body.emoji, req.body.on),
+  );
+  // Files for task comments: sent as raw bytes, the name and type in the query.
+  app.put(
+    '/tenants/:tenantId/projects/:project/work-files',
+    { bodyLimit: WORK_FILE_MAX_BYTES, schema: { params: P, querystring: z.object({ name: z.string().max(255).default('file'), type: z.string().max(100).default('application/octet-stream') }), response: { 201: WorkFileDto } } },
+    async (req, reply) => {
+      if (!Buffer.isBuffer(req.body)) throw new HttpError(415, 'Unsupported media type', 'Send the file as the request body (application/octet-stream).');
+      return reply.status(201).send(await s.work.uploadFile(actorOf(req), req.params.tenantId, req.params.project, { name: req.query.name, contentType: req.query.type, content: req.body }));
+    },
+  );
+  app.get('/tenants/:tenantId/projects/:project/work-files/:id', { schema: { params: PId } }, async (req, reply) => {
+    const f = await s.work.file(actorOf(req), req.params.tenantId, req.params.project, req.params.id);
+    const inline = f.contentType.startsWith('image/');
+    return reply
+      .header('content-type', f.contentType)
+      .header('content-disposition', `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.name)}`)
+      .header('cache-control', 'private, max-age=3600')
+      .header('x-content-type-options', 'nosniff')
+      .send(f.content);
+  });
   app.get('/tenants/:tenantId/work/mine', { schema: { params: T, response: { 200: WorkMineDto } } }, (req) => s.work.mine(actorOf(req), req.params.tenantId));
 
   // Links for people without an account.

@@ -57,7 +57,7 @@ import type { FormGroupInput, FormInput, ResubmitInput, ReviewInput, SubmissionI
 import { badRequest, conflict, forbidden, HttpError, notFound } from '../errors.js';
 import { changes } from './changes.js';
 import { audit, type Actor, type ServiceContext } from './context.js';
-import { openWorkFromSubmission } from './work.js';
+import { finishWithSubmission, openWorkFromSubmission, taskToAnswer, tellFinished, type Finished } from './work.js';
 import { workspacePolicy } from './policy.js';
 import { within, type Scope } from './scope.js';
 import { canSee, dataCall, type ProjectAccess, type ProjectService } from './projects.js';
@@ -316,7 +316,7 @@ export class FormService {
     }
     if (settings.work.type) {
       const t = await tx.selectFrom('work_type').select('id').where('project_id', '=', projectId).where('key', '=', settings.work.type).executeTakeFirst();
-      if (!t) throw badRequest(`This form opens work of the type "${settings.work.type}", which the project does not have`);
+      if (!t) throw badRequest(`This form adds tasks of the type "${settings.work.type}", which the project does not have`);
     }
     const timing = availabilityProblems(settings);
     if (timing.length) throw badRequest('The availability has problems', timing.join('; '));
@@ -404,7 +404,7 @@ export class FormService {
     if (elemBound.length) {
       const keys = new Set((await tx.selectFrom('data_element').select('ref').where('project_id', '=', projectId).execute()).map((x) => x.ref));
       const bad = elemBound.filter((q) => !keys.has(q.bind!.element!));
-      if (bad.length) throw badRequest(`Unknown data element(s): ${bad.map((q) => q.bind!.element).join(', ')}`);
+      if (bad.length) throw badRequest(`Unknown indicator(s): ${bad.map((q) => q.bind!.element).join(', ')}`);
     }
   }
 
@@ -488,6 +488,7 @@ export class FormService {
    */
   async submit(actor: Actor, tenantId: string, project: string, key: string, input: z.output<typeof SubmissionInput>): Promise<SubmissionDto> {
     const a = await this.projects.access(actor, tenantId, project);
+    let finished: Finished | null = null;
     const id = await dataCall(() =>
       this.projects.cellTx(tenantId, async (tx) => {
         const f = await tx
@@ -540,6 +541,7 @@ export class FormService {
         const result = validate(forFiller(forViewer(def, a)), input.answers);
         if (!result.ok) throw new SubmissionInvalid(result.errors);
         await this.checkReferences(tx, a, def, result.all, entity);
+        const task = input.taskId ? await taskToAnswer(tx, a, actor.id, input.taskId, f.id) : null;
         await this.storeSubmission(tx, {
           tenantId,
           projectId: a.project.id,
@@ -555,9 +557,11 @@ export class FormService {
           submittedBy: actor.id,
           location: input.location,
         });
+        if (task) finished = await finishWithSubmission(this.ctx, tx, tenantId, actor.id, task, input.id);
         return input.id;
       }),
     );
+    if (finished) await tellFinished(this.ctx, tenantId, a.project.key, finished, actor.id);
     return this.submission(actor, tenantId, project, id);
   }
 

@@ -158,7 +158,7 @@ const en = {
       settings: 'Settings',
       help: 'Help',
       home: 'Home',
-      myWork: 'My work',
+      myWork: 'My tasks',
       people: 'People',
       structure: 'Structure',
       entityTypes: 'Entity types',

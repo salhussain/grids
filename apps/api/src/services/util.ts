@@ -65,3 +65,11 @@ export const mapPage = <A, B>(p: Page<A>, fn: (a: A) => B): Page<B> => ({
   ...p,
   items: p.items.map(fn),
 });
+
+/** A `date` column as YYYY-MM-DD. The driver hands one back as a Date at local midnight, so its local parts are the day. */
+export function dateOnly(v: unknown): string | null {
+  if (v === null || v === undefined) return null;
+  if (!(v instanceof Date)) return String(v).slice(0, 10);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${v.getFullYear()}-${p(v.getMonth() + 1)}-${p(v.getDate())}`;
+}
