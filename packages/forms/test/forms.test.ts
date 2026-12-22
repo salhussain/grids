@@ -316,8 +316,8 @@ describe('the default submission record', () => {
     expect(d.blocks[5]).toMatchObject({ kind: 'note', runs: [{ text: 'Take the temperature first' }] });
   });
 
-  it('can leave out the colours, the title block and the notes', () => {
-    const d = buildRecord(withNotes, wd, opts({ layout: 'form', header: false, details: false }));
+  it('can leave out the colours, the project, the title block and the notes', () => {
+    const d = buildRecord(withNotes, wd, opts({ layout: 'form', project: false, header: false, details: false }));
     expect(d.blocks.map((b) => b.kind)).toEqual(['heading', 'field', 'field']);
     expect(d.blocks[0]).not.toHaveProperty('fill');
     expect(d.blocks[1]).not.toHaveProperty('hint');
@@ -325,10 +325,10 @@ describe('the default submission record', () => {
   });
 
   it('places answers where they were put, and nothing else', () => {
-    const d = buildDocument({ body: 'ignored', header: 'ignored', footer: 'ignored', mode: 'placed', fields: [{ id: 'f1', key: 'name', x: 10, y: 20, width: 40, size: 14, align: 'left', bold: true }] }, withNotes, wd);
+    const d = buildDocument({ body: 'ignored', header: 'ignored', footer: 'ignored', mode: 'placed', fields: [{ id: 'f1', key: 'name', x: 10, y: 20, width: 40, size: 14, align: 'left', bold: true, page: 1 }] }, withNotes, wd);
     expect(d.mode).toBe('placed');
     expect(d.blocks).toEqual([]);
-    expect(d.placed).toEqual([{ id: 'f1', x: 10, y: 20, width: 40, size: 14, align: 'left', bold: true, runs: [{ text: 'Delai' }] }]);
-    expect(lintDocument({ name: 'X', body: '', header: '', footer: '', fields: [{ id: 'f', key: 'nope', x: 0, y: 0, width: 10, size: 10, align: 'left', bold: false }] }, withNotes)).toHaveLength(1);
+    expect(d.placed).toEqual([{ id: 'f1', page: 1, x: 10, y: 20, width: 40, size: 14, align: 'left', bold: true, runs: [{ text: 'Delai' }] }]);
+    expect(lintDocument({ name: 'X', body: '', header: '', footer: '', fields: [{ id: 'f', key: 'nope', x: 0, y: 0, width: 10, size: 10, align: 'left', bold: false, page: 1 }] }, withNotes)).toHaveLength(1);
   });
 });

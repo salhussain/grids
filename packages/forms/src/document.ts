@@ -434,7 +434,7 @@ export function documentToHtml(doc: BuiltDocument): string {
 }
 
 /** Everything wrong with a template, in words. */
-export function lintDocument(template: Pick<DocumentTemplate, 'name' | 'body' | 'header' | 'footer'>, def: FormDefinition): string[] {
+export function lintDocument(template: Pick<DocumentTemplate, 'name' | 'body' | 'header' | 'footer'> & Partial<Pick<DocumentTemplate, 'fields'>>, def: FormDefinition): string[] {
   const problems: string[] = [];
   const name = template.name || 'A document';
   const keys = new Set(questionsKeys(def));
@@ -443,7 +443,7 @@ export function lintDocument(template: Pick<DocumentTemplate, 'name' | 'body' | 
   for (const text of [template.body, template.header, template.footer])
     for (const m of text.matchAll(/\$\{([a-z_][a-z0-9_]*)\}/g)) if (!known(m[1]!)) problems.push(`${name}: unknown question \${${m[1]}}`);
   for (const m of template.body.matchAll(/\[\[each\s+([a-z][a-z0-9_]*)\]\]/g)) if (!repeating.has(m[1]!)) problems.push(`${name}: "${m[1]}" is not a repeating section, so it cannot be repeated`);
-  for (const f of 'fields' in template ? ((template as Partial<DocumentTemplate>).fields ?? []) : []) if (!known(f.key)) problems.push(`${name}: the placed answer \${${f.key}} is not a question of the form`);
+  for (const f of template.fields ?? []) if (!known(f.key)) problems.push(`${name}: the placed answer \${${f.key}} is not a question of the form`);
   const opens = template.body.split('\n').filter((l) => EACH.test(l) && !l.replace(EACH, '').trim().startsWith('|')).length;
   const closes = template.body.split('\n').filter((l) => END.test(l)).length;
   if (opens !== closes) problems.push(`${name}: every [[each …]] needs an [[end]] after it`);

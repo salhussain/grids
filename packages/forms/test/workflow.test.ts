@@ -23,6 +23,7 @@ const stage = (key: string, condition = ''): WorkflowStage => ({
   approvers: { role: 'manager', group: null, users: [] },
   condition,
   allowReturn: true,
+  color: null,
 });
 
 const graph = (g: unknown) => WorkflowGraph.parse(g);
